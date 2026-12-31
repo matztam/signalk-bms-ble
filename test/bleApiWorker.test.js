@@ -690,3 +690,46 @@ test('readings carry the RSSI from the server device table, 0 placeholders ignor
   assert.equal(setup.app.bleApi.getDevice.mock.calls[0].arguments[0], '11:22:33:44:55:73')
   await worker.stop()
 })
+
+test('WattCycle: warning info never answered on a connection counts as unavailable after the expiry', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'] })
+  const setup = createApp()
+  const readings = []
+  const worker = new BleApiWorker({ app: setup.app, devices: [{ id: 'w', type: 'wattcycle', address: '11:22:33:44:55:74' }], onReading: (r) => readings.push(r) })
+  worker.start()
+  await flush()
+  const notify = (data) => setup.notificationCallbacks.get('11:22:33:44:55:74')(wattcycle.NOTIFY_CHAR, data)
+  notify(WATTCYCLE_ANALOG)
+  // first reading: no 0x8D answer can exist yet
+  assert.equal(readings.at(-1).warningInfoUnavailable, undefined)
+  t.mock.timers.tick(5000)
+  notify(WATTCYCLE_ANALOG)
+  assert.equal(readings.at(-1).warningInfoUnavailable, undefined)
+  t.mock.timers.tick(11000)
+  notify(WATTCYCLE_ANALOG)
+  assert.equal(readings.at(-1).warningInfoUnavailable, true)
+  notify(WATTCYCLE_WARNING)
+  notify(WATTCYCLE_ANALOG)
+  assert.equal(readings.at(-1).warningInfoUnavailable, undefined)
+  assert.ok(Array.isArray(readings.at(-1).protections))
+  await worker.stop()
+})
+
+test('WattCycle: bytes that are no valid frame do not hold off the watchdog and head switch', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'] })
+  const setup = createApp()
+  const readings = []
+  const worker = new BleApiWorker({ app: setup.app, devices: [{ id: 'w', type: 'wattcycle', address: '11:22:33:44:55:75' }], onReading: (r) => readings.push(r) })
+  worker.start()
+  await flush()
+  const notify = (data) => setup.notificationCallbacks.get('11:22:33:44:55:75')(wattcycle.NOTIFY_CHAR, data)
+  for (let i = 0; i < 6; i++) {
+    notify(Buffer.from('0102030405', 'hex'))
+    t.mock.timers.tick(5000)
+  }
+  await flush()
+  assert.ok(readings.some((r) => /no data/.test(r.error ?? '')))
+  const head = Buffer.from(setup.subscribeGATT.mock.calls[1].arguments[0].periodicWrite[0].data, 'hex')[0]
+  assert.equal(head, 0x1e)
+  await worker.stop()
+})
