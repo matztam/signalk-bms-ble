@@ -23,6 +23,9 @@
 - New per-device setting `paths` to replace the SignalK path of any
   published value (all BMS types), e.g. to keep the paths used by
   bt-sensors-plugin-sk; see README "Custom paths".
+- Publish each device under its own `$source` (`signalk-bms-ble.<id>`)
+  instead of `signalk-bms-ble.XX`, so several BMS can be told apart in
+  source priorities and loggers.
 - Status page: cycles, state of health, board temperature, balancing
   cells and active WattCycle protections.
 

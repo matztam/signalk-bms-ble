@@ -188,7 +188,8 @@ battery off/on and see which entry appears/disappears).
 
 ## Published SignalK paths
 
-Per configured device, under `electrical.batteries.<id>.*`:
+Per configured device, under `electrical.batteries.<id>.*`, with
+`$source` `signalk-bms-ble.<id>`:
 
 | Path | Meaning | Condition |
 |---|---|---|

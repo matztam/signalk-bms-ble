@@ -577,3 +577,16 @@ test('expired warning info invalidates protection status and balancing and raise
   assert.deepEqual(sent.map((n) => n.state), ['warn', 'warn'])
   assert.match(sent[1].message, /unavailable/)
 })
+
+test('each device publishes under its own $source (signalk-bms-ble.<id>)', () => {
+  const app = createApp()
+  const plugin = pluginFactory(app)
+  plugin.start({ devices: [{ id: 'house1', type: 'jk', address: '11:11:11:11:11:11' }, { id: 'house2', type: 'daly', address: '11:11:11:11:11:12' }] })
+
+  FakeBleWorker.lastInstance.onReading({ id: 'house1', soc: 50, packVoltage: 13.3, current: 0 })
+  FakeBleWorker.lastInstance.onReading({ id: 'house2', soc: 60, packVoltage: 13.2, current: 0 })
+
+  const updates = app.handleMessage.mock.calls.map((c) => c.arguments[1].updates[0])
+  assert.deepEqual(updates.map((u) => u.$source), ['signalk-bms-ble.house1', 'signalk-bms-ble.house2'])
+  assert.deepEqual(updates[0].source, { label: 'signalk-bms-ble', src: 'house1' })
+})

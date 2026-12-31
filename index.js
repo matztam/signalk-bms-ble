@@ -484,7 +484,11 @@ module.exports = function (app) {
     app.handleMessage(plugin.id, {
       updates: [
         {
-          source: { label: plugin.id },
+          // One source per device (signalk-bms-ble.<id>) instead of the
+          // server's default "<label>.XX", so several BMS can be told apart
+          // in source priorities, the data browser and loggers.
+          source: { label: plugin.id, src: id },
+          $source: `${plugin.id}.${id}`,
           values
         }
       ]
