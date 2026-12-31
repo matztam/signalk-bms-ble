@@ -2,6 +2,29 @@
 
 ## 0.3.0
 
+- WattCycle: fix the CRC byte order (high byte first on the wire, unlike
+  Modbus RTU/Daly). Before, every real frame was rejected and the
+  request was not the one real units answer; checked against frames
+  captured from a real XDZN unit (also in the Python fallback).
+- WattCycle: write the auth key after notifications are enabled (and
+  again after every reconnect) through the GATT handle instead of as an
+  init write, matching the order wattcycle_ble and bt-sensors-plugin-sk
+  use on real hardware.
+- WattCycle: read warning info (DP 0x8D) after every measurement and
+  product info (DP 0x92) once per connection. New: cycles, state of
+  health, design capacity, board temperature, per-cell balancing,
+  protection/fault/warning flags (`protectionStatus`) and a
+  `notifications.electrical.batteries.<id>.protectionStatus` alarm.
+  `capacity.remaining` now uses the BMS's own remaining Ah, and
+  `temperature` the hottest cell sensor instead of the board sensor.
+- WattCycle: switch between the two frame heads (0x7E/0x1E) when a
+  connection gets no valid answer before the data timeout.
+- New per-device setting `paths` to replace the SignalK path of any
+  published value (all BMS types), e.g. to keep the paths used by
+  bt-sensors-plugin-sk; see README "Custom paths".
+- Status page: cycles, state of health, board temperature, balancing
+  cells and active WattCycle protections.
+
 - Add WattCycle/XDZN Smart BMS support (WATT protocol), requested in
   [#1](https://github.com/matztam/signalk-bms-ble/issues/1). New device
   type `wattcycle`. Ported from the independently-authored,

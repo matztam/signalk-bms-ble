@@ -429,3 +429,132 @@ test('capacity/current-smoothing logic behaves identically via the BLE API worke
   const values = deltaValues(app)
   assert.ok(Math.abs(values['electrical.batteries.house1.capacity.timeRemaining'] - 18000) < 1e-6)
 })
+
+function notifications (app, path) {
+  const out = []
+  for (const call of app.handleMessage.mock.calls) {
+    for (const update of call.arguments[1].updates) {
+      for (const v of update.values) if (v.path === path) out.push(v.value)
+    }
+  }
+  return out
+}
+
+const wattcycleReading = (extra = {}) => ({
+  id: 'lfp1',
+  soc: 58,
+  packVoltage: 13.17,
+  current: -10,
+  cellVoltages: [3.294, 3.293, 3.295, 3.29],
+  fullChargeCapacityAh: 314,
+  remainingCapacityAh: 183.4,
+  designCapacityAh: 320,
+  cycles: 5,
+  stateOfHealth: 97,
+  mosTemperatureC: 18.7,
+  pcbTemperatureC: 19.8,
+  batteryTemperatureC: 17.6,
+  batteryTemperaturesC: [17.6, 17.5],
+  ...extra
+})
+
+test('publishes cycles, SOH, design capacity, board temperature and per-cell balancing when the BMS reports them', () => {
+  const app = createApp()
+  const plugin = pluginFactory(app)
+  plugin.start({ devices: [{ id: 'lfp1', type: 'wattcycle', address: '11:11:11:11:11:11' }] })
+
+  FakeBleWorker.lastInstance.onReading(wattcycleReading({ balancing: [false, true, false, false] }))
+
+  const values = deltaValues(app)
+  assert.equal(values['electrical.batteries.lfp1.cycles'], 5)
+  assert.equal(values['electrical.batteries.lfp1.capacity.stateOfHealth'], 0.97)
+  assert.ok(Math.abs(values['electrical.batteries.lfp1.capacity.nominal'] - 320 * 13.17 * 3600) < 1e-6)
+  assert.ok(Math.abs(values['electrical.batteries.lfp1.pcbTemperature'] - (19.8 + 273.15)) < 1e-9)
+  assert.equal(values['electrical.batteries.lfp1.cellVoltages.1.balancing'], 0)
+  assert.equal(values['electrical.batteries.lfp1.cellVoltages.2.balancing'], 1)
+})
+
+test('capacity.remaining uses the BMS-reported remaining Ah where available instead of SOC x capacity', () => {
+  const app = createApp()
+  const plugin = pluginFactory(app)
+  plugin.start({ devices: [{ id: 'lfp1', type: 'wattcycle', address: '11:11:11:11:11:11' }] })
+
+  FakeBleWorker.lastInstance.onReading(wattcycleReading())
+
+  const values = deltaValues(app)
+  assert.ok(Math.abs(values['electrical.batteries.lfp1.capacity.remaining'] - 183.4 * 13.17 * 3600) < 1e-6)
+  // first reading: smoothed current equals the reading
+  assert.ok(Math.abs(values['electrical.batteries.lfp1.capacity.timeRemaining'] - (183.4 / 10) * 3600) < 1e-6)
+})
+
+test('JK/Daly readings without the new fields publish none of the new paths', () => {
+  const app = createApp()
+  const plugin = pluginFactory(app)
+  plugin.start({ devices: [{ id: 'house1', type: 'jk', address: '11:11:11:11:11:11' }] })
+
+  FakeBleWorker.lastInstance.onReading({ id: 'house1', soc: 50, packVoltage: 13.3, current: 0, fullChargeCapacityAh: 105 })
+
+  const paths = Object.keys(deltaValues(app))
+  for (const p of ['cycles', 'capacity.stateOfHealth', 'capacity.nominal', 'pcbTemperature', 'protectionStatus']) {
+    assert.ok(!paths.includes(`electrical.batteries.house1.${p}`), p)
+  }
+  assert.ok(!paths.some((p) => p.startsWith('notifications.')))
+})
+
+test('protections or faults raise an alarm notification, warnings a warn, none a normal one - only on change', () => {
+  const app = createApp()
+  const plugin = pluginFactory(app)
+  plugin.start({ devices: [{ id: 'lfp1', type: 'wattcycle', address: '11:11:11:11:11:11' }] })
+  const send = (extra) => FakeBleWorker.lastInstance.onReading(wattcycleReading({ protections: [], faults: [], warnings: [], ...extra }))
+  const path = 'notifications.electrical.batteries.lfp1.protectionStatus'
+
+  send({})
+  send({})
+  send({ warnings: ['discharge overcurrent'] })
+  send({ protections: ['cell overcharge'], faults: ['charge MOSFET'] })
+  send({ protections: ['cell overcharge'], faults: ['charge MOSFET'] })
+  send({})
+
+  const sent = notifications(app, path)
+  assert.deepEqual(sent.map((n) => n.state), ['normal', 'warn', 'alarm', 'normal'])
+  assert.deepEqual(sent[2].method, ['visual', 'sound'])
+  assert.match(sent[2].message, /protection: cell overcharge; fault: charge MOSFET/)
+  assert.deepEqual(deltaValues(app)['electrical.batteries.lfp1.protectionStatus'], { protections: [], faults: [], warnings: [] })
+})
+
+test('per-device path overrides replace single paths, with {id}/{batteryID}, {n} and {i} placeholders', () => {
+  const app = createApp()
+  const plugin = pluginFactory(app)
+  plugin.start({
+    devices: [{
+      id: 'LiFePo4-L',
+      type: 'wattcycle',
+      address: '11:11:11:11:11:11',
+      paths: [
+        { value: 'cellVoltage', path: 'electrical.batteries.{batteryID}.cell{i}.voltage' },
+        { value: 'batteryTemperature', path: 'electrical.batteries.{id}.Temperature{n}' },
+        { value: 'cycles', path: '  ' }, // blank: ignored, default kept
+        { value: 'nonsense', path: 'x.y' } // unknown value: ignored
+      ]
+    }]
+  })
+
+  FakeBleWorker.lastInstance.onReading(wattcycleReading({ id: 'LiFePo4-L' }))
+
+  const values = deltaValues(app)
+  assert.equal(values['electrical.batteries.LiFePo4-L.cell0.voltage'], 3.294)
+  assert.equal(values['electrical.batteries.LiFePo4-L.cell3.voltage'], 3.29)
+  assert.ok(Math.abs(values['electrical.batteries.LiFePo4-L.Temperature2'] - (17.5 + 273.15)) < 1e-9)
+  assert.equal(values['electrical.batteries.LiFePo4-L.cycles'], 5)
+  assert.equal(values['electrical.batteries.LiFePo4-L.cellVoltages.1.voltage'], undefined)
+  assert.ok(!Object.keys(values).includes('x.y'))
+})
+
+test('schema offers every overridable value in the per-device paths list', () => {
+  const plugin = pluginFactory(createApp())
+  const paths = plugin.schema().properties.devices.items.properties.paths
+  assert.equal(paths.type, 'array')
+  assert.ok(paths.items.properties.value.enum.includes('cellVoltage'))
+  assert.ok(paths.items.properties.value.enum.includes('protectionAlarm'))
+  assert.equal(paths.items.properties.value.enum.length, paths.items.properties.value.enumNames.length)
+})

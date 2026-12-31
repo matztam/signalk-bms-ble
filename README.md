@@ -12,14 +12,21 @@ management systems over Bluetooth LE, and publishes them under
 - **Daly Smart BMS**, D2 dialect (Modbus-RTU-style framing over BLE, service
   `0xFFF0`). Verified against BMS-ST103-303E hardware.
 - **WattCycle/XDZN Smart BMS**, WATT protocol (Modbus-RTU-style framing
-  over BLE, service `0xFFF0`). **Unverified against real hardware** —
-  ported from the independently-authored, reverse-engineered
-  [wattcycle_ble](https://github.com/qume/wattcycle_ble) library rather
-  than tested against a device this project has access to; see
-  `diag/findings/PROTOCOL_NOTES.md` and
-  [#1](https://github.com/matztam/signalk-bms-ble/issues/1). If you have
-  a WattCycle/XDZN device, please try it and report back whether it
-  works.
+  over BLE, service `0xFFF0`). Ported from the reverse-engineered
+  [wattcycle_ble](https://github.com/qume/wattcycle_ble) library and its
+  JavaScript port in
+  [bt-sensors-plugin-sk](https://github.com/naugehyde/bt-sensors-plugin-sk),
+  which reads these units on real hardware. The frame format and parsers
+  are checked against frames captured from a real XDZN unit; the
+  connection sequence through the server BLE API is not yet verified on a
+  device - see `diag/findings/PROTOCOL_NOTES.md` and
+  [#1](https://github.com/matztam/signalk-bms-ble/issues/1). Besides the
+  common values it reports cycles, state of health, design capacity,
+  MOSFET/board/cell temperatures, per-cell balancing and the BMS's
+  protection, fault and warning flags (as a SignalK notification). Both
+  frame heads in use (`0x7E`, `0x1E`) are handled: if a connection gets no
+  valid answer within the 20 s data timeout, the next attempt uses the
+  other one.
 
 All three protocols have variants across firmware/board generations that
 use different byte offsets for the same fields (see
@@ -124,9 +131,39 @@ Each entry in the device list needs:
 | Field | Meaning |
 |---|---|
 | `id` | SignalK battery instance id, used as `electrical.batteries.<id>.*` — must be unique across devices, e.g. `house1` |
-| `type` | `jk`, `daly`, or `wattcycle` (unverified, see "Supported hardware" above) |
+| `type` | `jk`, `daly`, or `wattcycle` (connection not yet verified on a device, see "Supported hardware" above) |
 | `address` | Bluetooth MAC address of the BMS, e.g. `11:22:33:44:55:66` |
 | `enabled` | Uncheck to stop polling a device without deleting its config |
+| `paths` | Optional: replace the SignalK path of single values, see below |
+
+### Custom paths
+
+Every published value (see "Published SignalK paths") can get a
+different path per device, e.g. to keep the paths of a plugin used
+before, so dashboards, loggers and alarms keep working. Add an entry with
+the value and a path template:
+
+- `{id}` (or `{batteryID}`) is the device's instance id,
+- `{n}` the cell or sensor number counted from 1, `{i}` counted from 0.
+
+Units never change - they stay the SignalK ones from the table below. The
+status page only reads the default paths.
+
+Coming from bt-sensors-plugin-sk (WattCycle), with the same instance id
+most paths already match (`voltage`, `current`, `capacity.*`,
+`cycles`, `temperature`, `mosTemperature`, `pcbTemperature`,
+`protectionStatus` and its notification). These differ:
+
+| Value | bt-sensors default | Template to keep it |
+|---|---|---|
+| Cell voltage | `electrical.batteries.<id>.cell0.voltage` | `electrical.batteries.{id}.cell{i}.voltage` |
+| Cell balancing | `electrical.batteries.<id>.cell0.balance` | `electrical.batteries.{id}.cell{i}.balance` |
+| Battery temperature per sensor | `electrical.batteries.<id>.Temperature1` | `electrical.batteries.{id}.Temperature{n}` |
+
+bt-sensors publishes `capacity.actual`, `capacity.remaining` and
+`capacity.nominal` in A·s (Ah × 3600); this plugin uses joules (Ah × V ×
+3600) as the SignalK specification defines them, so consumers of those
+three values need adjusting.
 
 ### Finding your device's Bluetooth address
 
@@ -157,11 +194,27 @@ Per configured device, under `electrical.batteries.<id>.*`:
 | `current` | Current in A (negative = discharging) | always |
 | `cellVoltages.<n>.voltage` | Individual cell voltages | always |
 | `capacity.actual` | Current full-charge capacity in J (BMS-reported Ah × voltage × 3600 — not a fixed nameplate value, drifts with cell aging/calibration) | when the BMS reports a capacity |
-| `capacity.remaining` | Remaining capacity in J (SOC × `capacity.actual`) | same as above |
+| `capacity.remaining` | Remaining capacity in J (the BMS's own remaining Ah where it reports one - WattCycle - otherwise SOC × `capacity.actual`) | same as above |
+| `capacity.nominal` | Design capacity in J (nameplate Ah × voltage × 3600) | WattCycle |
+| `capacity.stateOfHealth` | State of health, 0-1 | WattCycle units with the newer protocol extension |
+| `cycles` | Charge cycle count (plugin-specific path) | WattCycle |
 | `capacity.timeRemaining` | Time to empty in s | same as above, only while discharging with the smoothed current below -0.05 A; uses a smoothed current (~45s time constant) so brief load spikes don't make the value jump around, and the 0.05 A floor avoids a technically-finite but meaningless huge value (e.g. hundreds of thousands of hours) when the smoothed current is merely very close to zero |
 | `temperature` | Battery temperature in K (standard SignalK battery path) | when the BMS reports at least one battery temperature sensor |
 | `batteryTemperatures.<n>.temperature` | Individual battery temperature sensors in K, for BMS models with more than one | same as above, when more than one sensor is present |
 | `mosTemperature` | MOSFET/semiconductor temperature in K (**plugin-specific extension path** — not part of the SignalK battery schema, so generic SignalK clients won't render it; useful for anyone consuming this plugin's own paths directly, e.g. to watch for overheating under heavy sustained load) | when the BMS reports a MOSFET temperature |
+| `pcbTemperature` | BMS board temperature in K (plugin-specific path) | WattCycle |
+| `cellVoltages.<n>.balancing` | 1 while the BMS balances this cell, else 0 | WattCycle |
+| `protectionStatus` | Object `{ protections, faults, warnings }` with the active flags by name | WattCycle |
+
+WattCycle also raises `notifications.electrical.batteries.<id>.protectionStatus`:
+state `alarm` (visual and sound) while a protection has tripped or a
+fault is reported, `warn` (visual) for the BMS's own pre-limit warnings,
+`normal` otherwise. It is only sent when the state or the active flags
+change.
+
+For WattCycle, `temperature` is the hottest cell sensor (the board
+sensor if the unit has no cell sensors) and `batteryTemperatures.<n>` are
+the cell sensors.
 
 `capacity.timeRemaining` is what an NMEA2000 plotter (PGN 127506) shows as
 "time remaining" next to SOC/voltage/current.
@@ -343,3 +396,10 @@ BMS itself reports (see above) — not derived from any model number:
 ## License
 
 AGPL-3.0-only, see `LICENSE`.
+
+`lib/protocols/wattcycle.js` contains code ported from
+[wattcycle_ble](https://github.com/qume/wattcycle_ble) (MIT, © 2025 Luke)
+and from bt-sensors-plugin-sk's `sensor_classes/wattcycle/protocol.js`, a
+port of the same library; the test fixtures in
+`test/protocols/wattcycle.test.js` are real device frames from
+wattcycle_ble's test suite.

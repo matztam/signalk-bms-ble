@@ -596,3 +596,48 @@ statt eines Absturzes oder korrupter Werte in den übrigen Feldern.
   da die SignalK-Spec keinen Standard-Pfad für MOSFET-/
   Halbleitertemperatur pro Batterie kennt (nur `regulatorTemperature`
   bei anderen elektrischen Geräten wie Chargern, nicht bei `batteries`)
+
+## WattCycle: CRC-Byte-Reihenfolge, Auth-Ablauf, 0x8D/0x92, Kopfwechsel (2026-12-31)
+
+Abgleich mit der JavaScript-Portierung in bt-sensors-plugin-sk
+(`sensor_classes/wattcycle/`), die zwei WattCycle-BMS an Bord liest, und
+mit den echten Geräte-Frames aus wattcycle_ble's `tests/test_protocol.py`
+(XDZN_001_EF2F, Firmware `WT12_20004SW10_L447`).
+
+- **CRC steht High-Byte zuerst im Frame**, anders als bei Modbus RTU und
+  Daly. Der Algorithmus ist der Standard-Modbus-CRC16 (das stimmt), aber
+  die Lookup-Tabellen-Variante der Referenz liefert `(lo << 8) | hi` und
+  schreibt das big-endian. Der echte Analog-Quantity-Frame
+  (`… 4b 22 0d`) besteht die Prüfung nur big-endian; little-endian
+  verwarf der Assembler jeden echten Frame, und die gesendete Anfrage
+  (`7e 00 01 03 00 8c 00 00 42 99 0d`) wich von der ab, die bt-sensors an
+  echte Geräte schickt (`… 99 42 0d`). Korrigiert in `wattcycle.js` und
+  `ble_worker.py`; die Tests prüfen jetzt gegen die echten Frames statt
+  gegen selbst erzeugte.
+- **Auth nicht mehr als `init`**, sondern per `handle.write()`, sobald
+  `subscribeGATT()` zurückkommt (Notifications sind dann an) und nach jeder
+  Neuverbindung des Servers (`handle.onConnect`). Damit gilt dieselbe
+  Reihenfolge wie bei wattcycle_ble und bt-sensors, inklusive 0,5 s
+  Wartezeit vor der ersten Anfrage. Der erste `periodicWrite` kommt erst
+  nach `intervalMs`, also immer danach. Geschrieben wird erst mit Antwort
+  (bt-sensors, an echten Geräten erprobt), bei Fehler ohne Antwort
+  (wattcycle_ble).
+- **DP 0x92** (Firmware, Hersteller, Seriennummer) einmal je Verbindung,
+  **DP 0x8D** (Schutz, Fehler, Warnungen, Balancing) nach jeder
+  vollständigen 0x8C-Antwort per `handle.write()`. Zwei `periodicWrite`
+  würden gleichzeitig senden; so ist immer nur eine Anfrage offen.
+- **Frame-Kopf 0x7E/0x1E**: Manche Firmware antwortet nur auf 0x1E
+  (bt-sensors probiert beide mit DP 0x92). Liefert eine Verbindung bis zum
+  Daten-Watchdog (20 s) keinen einzigen gültigen Frame, nimmt der nächste
+  Versuch den anderen Kopf. Ein Kopf, der einmal geantwortet hat, bleibt.
+- **Assembler robuster**: prüft Adresse `0x01` und Funktionscode
+  `0x03`/`0x86` vor dem Längenfeld, begrenzt die Länge auf 512 Byte,
+  verwirft bei CRC-Fehler nur ein Byte statt des ganzen Frames und liefert
+  mehrere Frames aus einer Notification. Zu kurze Nutzdaten werfen keine
+  Exception mehr.
+- **Batterietemperatur** = wärmster Zellfühler (wie bt-sensors), ohne
+  Zellfühler die Platine. Vorher war es immer die Platine.
+- Zusätzlich veröffentlicht: Zyklen, SOH (nur neuere Protokollvariante),
+  Nennkapazität, Platinentemperatur, Restkapazität direkt vom BMS.
+
+Weiterhin offen: Test am Gerät über die Server-BLE-API.

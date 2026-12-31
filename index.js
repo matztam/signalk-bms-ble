@@ -17,6 +17,50 @@ const KNOWN_TYPES = {
   wattcycle: 'WattCycle/XDZN BMS (WATT protocol) - unverified'
 }
 
+// Default SignalK path for every value this plugin publishes. {id} is the
+// device's instance id, {n} the 1-based and {i} the 0-based index of a
+// cell or sensor. Each device can replace any of them (schema "paths"
+// below), e.g. to keep the paths another plugin used, so dashboards and
+// loggers keep working after a switch. Units never change: they are
+// always the SignalK ones listed here.
+const PATHS = {
+  stateOfCharge: { title: 'State of charge (ratio)', default: 'electrical.batteries.{id}.capacity.stateOfCharge' },
+  voltage: { title: 'Pack voltage (V)', default: 'electrical.batteries.{id}.voltage' },
+  current: { title: 'Current (A)', default: 'electrical.batteries.{id}.current' },
+  cellVoltage: { title: 'Cell voltage, per cell (V)', default: 'electrical.batteries.{id}.cellVoltages.{n}.voltage' },
+  cellBalancing: { title: 'Cell balancing, per cell (1 = balancing)', default: 'electrical.batteries.{id}.cellVoltages.{n}.balancing' },
+  capacityActual: { title: 'Full-charge capacity (J)', default: 'electrical.batteries.{id}.capacity.actual' },
+  capacityRemaining: { title: 'Remaining capacity (J)', default: 'electrical.batteries.{id}.capacity.remaining' },
+  capacityNominal: { title: 'Design capacity (J)', default: 'electrical.batteries.{id}.capacity.nominal' },
+  timeRemaining: { title: 'Time remaining (s)', default: 'electrical.batteries.{id}.capacity.timeRemaining' },
+  stateOfHealth: { title: 'State of health (ratio)', default: 'electrical.batteries.{id}.capacity.stateOfHealth' },
+  cycles: { title: 'Charge cycles', default: 'electrical.batteries.{id}.cycles' },
+  temperature: { title: 'Battery temperature (K)', default: 'electrical.batteries.{id}.temperature' },
+  batteryTemperature: { title: 'Battery temperature, per sensor (K)', default: 'electrical.batteries.{id}.batteryTemperatures.{n}.temperature' },
+  mosTemperature: { title: 'MOSFET temperature (K)', default: 'electrical.batteries.{id}.mosTemperature' },
+  pcbTemperature: { title: 'BMS board temperature (K)', default: 'electrical.batteries.{id}.pcbTemperature' },
+  protectionStatus: { title: 'Protection status (object)', default: 'electrical.batteries.{id}.protectionStatus' },
+  protectionAlarm: { title: 'Protection alarm (notification)', default: 'notifications.electrical.batteries.{id}.protectionStatus' }
+}
+
+// Returns (key, index?) -> path for one device, applying its overrides.
+// {batteryID} is accepted as an alias of {id}, so paths copied from
+// bt-sensors-plugin-sk work unchanged.
+function pathResolver (id, overrides) {
+  const templates = {}
+  for (const [key, def] of Object.entries(PATHS)) templates[key] = def.default
+  if (Array.isArray(overrides)) {
+    for (const o of overrides) {
+      const path = typeof o?.path === 'string' ? o.path.trim() : ''
+      if (PATHS[o?.value] && path !== '') templates[o.value] = path
+    }
+  }
+  return (key, index) => templates[key]
+    .replace(/\{(id|batteryID)\}/g, id)
+    .replace(/\{n\}/g, index === undefined ? '' : String(index + 1))
+    .replace(/\{i\}/g, index === undefined ? '' : String(index))
+}
+
 module.exports = function (app) {
   const plugin = {
     id: 'signalk-bms-ble',
@@ -41,6 +85,11 @@ module.exports = function (app) {
   // effective averaging window in wall-clock time regardless of reading
   // rate.
   const smoothedCurrent = new Map()
+
+  // Per device id: path resolver (see PATHS above) and the last alarm
+  // state sent, so the protection notification is only re-sent on change.
+  const pathsById = new Map()
+  const lastAlarmKey = new Map()
   const CURRENT_SMOOTHING_TAU_S = 45
 
   // Below this, treat the discharge current as noise around zero rather
@@ -72,8 +121,16 @@ module.exports = function (app) {
       temps.push(`battery: ${r.batteryTemperaturesC.map((t) => `${t.toFixed(1)}°C`).join(', ')}`)
     }
     if (typeof r.mosTemperatureC === 'number') temps.push(`MOSFET: ${r.mosTemperatureC.toFixed(1)}°C`)
+    if (typeof r.pcbTemperatureC === 'number') temps.push(`board: ${r.pcbTemperatureC.toFixed(1)}°C`)
     const tempsText = temps.length > 0 ? `\n      temp: ${temps.join(', ')}` : ''
-    return `${statusIcon(r)} ${id} — ${r.soc}% SOC, ${r.packVoltage.toFixed(2)} V, ${r.current.toFixed(2)} A${cells}${tempsText}\n      (last update ${r.at})`
+    const extras = []
+    if (typeof r.cycles === 'number') extras.push(`${r.cycles} cycles`)
+    if (typeof r.stateOfHealth === 'number') extras.push(`SOH ${r.stateOfHealth}%`)
+    if (r.deviceInfo) extras.push(`firmware ${r.deviceInfo.firmwareVersion}`)
+    const extrasText = extras.length > 0 ? `\n      ${extras.join(', ')}` : ''
+    const alarm = protectionAlarm(r)
+    const alarmText = alarm && alarm.state !== 'normal' ? `\n      ${alarm.state}: ${alarm.message}` : ''
+    return `${statusIcon(r)} ${id} — ${r.soc}% SOC, ${r.packVoltage.toFixed(2)} V, ${r.current.toFixed(2)} A${cells}${tempsText}${extrasText}${alarmText}\n      (last update ${r.at})`
   }
 
   // A function (not a static object) so the admin UI re-fetches it on every
@@ -135,6 +192,28 @@ module.exports = function (app) {
             type: 'string',
             title: 'Bluetooth address',
             description: 'e.g. 11:22:33:44:55:66'
+          },
+          paths: {
+            type: 'array',
+            title: 'Custom SignalK paths (optional)',
+            description: 'Replace the default path of single values, e.g. to keep the paths of the plugin used before. Placeholders: {id} (or {batteryID}) = instance ID, {n} = cell/sensor number from 1, {i} = from 0. Units stay the SignalK ones. The status page only knows the default paths.',
+            items: {
+              type: 'object',
+              required: ['value', 'path'],
+              properties: {
+                value: {
+                  type: 'string',
+                  title: 'Value',
+                  enum: Object.keys(PATHS),
+                  enumNames: Object.entries(PATHS).map(([, p]) => `${p.title} — default ${p.default}`)
+                },
+                path: {
+                  type: 'string',
+                  title: 'Path'
+                }
+              }
+            },
+            default: []
           }
         }
       },
@@ -183,6 +262,10 @@ module.exports = function (app) {
       }
       seenIds.add(d.id)
     }
+
+    pathsById.clear()
+    lastAlarmKey.clear()
+    for (const d of allDevices) pathsById.set(d.id, pathResolver(d.id, d.paths))
 
     const devices = allDevices.filter((d) => d.enabled !== false)
     const disabled = allDevices.filter((d) => d.enabled === false)
@@ -261,21 +344,48 @@ module.exports = function (app) {
     return value
   }
 
+  // Protection/fault/warning state of a reading as a SignalK notification
+  // value, or null if the protocol reports none (JK, Daly). A tripped
+  // protection or a hardware fault means the BMS has cut off or is about
+  // to - alarm; warnings are the BMS's own pre-limit thresholds - warn.
+  function protectionAlarm (msg) {
+    if (!Array.isArray(msg.protections) && !Array.isArray(msg.faults) && !Array.isArray(msg.warnings)) return null
+    const protections = msg.protections ?? []
+    const faults = msg.faults ?? []
+    const warnings = msg.warnings ?? []
+    const parts = []
+    if (protections.length > 0) parts.push(`protection: ${protections.join(', ')}`)
+    if (faults.length > 0) parts.push(`fault: ${faults.join(', ')}`)
+    if (warnings.length > 0) parts.push(`warning: ${warnings.join(', ')}`)
+    if (protections.length > 0 || faults.length > 0) {
+      return { state: 'alarm', method: ['visual', 'sound'], message: parts.join('; ') }
+    }
+    if (warnings.length > 0) return { state: 'warn', method: ['visual'], message: parts.join('; ') }
+    return { state: 'normal', method: [], message: 'no active protections, faults or warnings' }
+  }
+
   function publishToSignalK (id, msg) {
     const isFiniteNumber = (v) => typeof v === 'number' && Number.isFinite(v)
-    const path = `electrical.batteries.${id}`
+    const p = pathsById.get(id) ?? pathResolver(id)
     const values = [
       // SignalK spec puts state of charge under capacity, not as a
       // top-level battery field - signalk-to-nmea2000 (and other
       // spec-conformant consumers) only pick it up from there.
-      { path: `${path}.capacity.stateOfCharge`, value: msg.soc / 100 },
-      { path: `${path}.voltage`, value: msg.packVoltage },
-      { path: `${path}.current`, value: msg.current }
+      { path: p('stateOfCharge'), value: msg.soc / 100 },
+      { path: p('voltage'), value: msg.packVoltage },
+      { path: p('current'), value: msg.current }
     ]
 
     if (Array.isArray(msg.cellVoltages)) {
       msg.cellVoltages.forEach((v, i) => {
-        if (isFiniteNumber(v)) values.push({ path: `${path}.cellVoltages.${i + 1}.voltage`, value: v })
+        if (isFiniteNumber(v)) values.push({ path: p('cellVoltage', i), value: v })
+      })
+    }
+    // 1/0 rather than true/false, so loggers that only store numbers
+    // (InfluxDB/QuestDB writers) keep it, same as bt-sensors-plugin-sk.
+    if (Array.isArray(msg.balancing)) {
+      msg.balancing.forEach((b, i) => {
+        if (typeof b === 'boolean') values.push({ path: p('cellBalancing', i), value: b ? 1 : 0 })
       })
     }
 
@@ -283,46 +393,77 @@ module.exports = function (app) {
     // value ("Temperature measured within or on the device", the
     // dcQualities definition shared across electrical devices - see
     // schemas/groups/electrical.json in SignalK/specification). The BMS's
-    // MOSFET/semiconductor temperature has no standard battery-schema
-    // path, so it's published under a plugin-specific extension path
-    // instead (mosTemperature) - generic SignalK clients won't render it,
-    // but it's there for anyone consuming this plugin's own paths
-    // directly. Both are unverified against real hardware (see jk.js's/
-    // daly.js's readTempC comments) - added for
+    // MOSFET/semiconductor and board temperatures have no standard
+    // battery-schema path, so they're published under plugin-specific
+    // extension paths instead (mosTemperature, pcbTemperature) - generic
+    // SignalK clients won't render them, but they're there for anyone
+    // consuming this plugin's own paths directly. JK/Daly temperatures
+    // are unverified against real hardware (see jk.js's/daly.js's
+    // readTempC comments) - added for
     // github.com/matztam/signalk-bms-ble/issues/2, please report back
     // whether the values look right on your device.
     const CELSIUS_TO_KELVIN = 273.15
     if (isFiniteNumber(msg.batteryTemperatureC)) {
-      values.push({ path: `${path}.temperature`, value: msg.batteryTemperatureC + CELSIUS_TO_KELVIN })
+      values.push({ path: p('temperature'), value: msg.batteryTemperatureC + CELSIUS_TO_KELVIN })
     }
     if (Array.isArray(msg.batteryTemperaturesC)) {
       msg.batteryTemperaturesC.forEach((t, i) => {
-        if (isFiniteNumber(t)) values.push({ path: `${path}.batteryTemperatures.${i + 1}.temperature`, value: t + CELSIUS_TO_KELVIN })
+        if (isFiniteNumber(t)) values.push({ path: p('batteryTemperature', i), value: t + CELSIUS_TO_KELVIN })
       })
     }
     if (isFiniteNumber(msg.mosTemperatureC)) {
-      values.push({ path: `${path}.mosTemperature`, value: msg.mosTemperatureC + CELSIUS_TO_KELVIN })
+      values.push({ path: p('mosTemperature'), value: msg.mosTemperatureC + CELSIUS_TO_KELVIN })
     }
+    if (isFiniteNumber(msg.pcbTemperatureC)) {
+      values.push({ path: p('pcbTemperature'), value: msg.pcbTemperatureC + CELSIUS_TO_KELVIN })
+    }
+
+    if (isFiniteNumber(msg.cycles)) values.push({ path: p('cycles'), value: msg.cycles })
+    if (isFiniteNumber(msg.stateOfHealth)) values.push({ path: p('stateOfHealth'), value: msg.stateOfHealth / 100 })
 
     // BMS-reported current full-charge capacity (not a fixed nameplate
     // value - drifts with cell aging/calibration, read live from each
-    // device; see ble_worker.py). SignalK's capacity.actual/remaining are
-    // in joules, so convert Ah -> Wh (x packVoltage) -> J (x3600).
+    // device; see ble_worker.py). SignalK's capacity.* are in joules, so
+    // convert Ah -> Wh (x packVoltage) -> J (x3600). The live pack voltage
+    // is used for all three, so they stay comparable with each other.
+    if (isFiniteNumber(msg.designCapacityAh) && isFiniteNumber(msg.packVoltage)) {
+      values.push({ path: p('capacityNominal'), value: msg.designCapacityAh * msg.packVoltage * 3600 })
+    }
     if (isFiniteNumber(msg.fullChargeCapacityAh) && isFiniteNumber(msg.packVoltage)) {
       const actualJ = msg.fullChargeCapacityAh * msg.packVoltage * 3600
-      values.push({ path: `${path}.capacity.actual`, value: actualJ })
+      values.push({ path: p('capacityActual'), value: actualJ })
 
-      if (isFiniteNumber(msg.soc)) {
-        const remainingAh = (msg.soc / 100) * msg.fullChargeCapacityAh
-        values.push({ path: `${path}.capacity.remaining`, value: remainingAh * msg.packVoltage * 3600 })
+      // Prefer the BMS's own remaining-capacity counter where the protocol
+      // has one (WattCycle): it's what the BMS derives SOC from, at 0.1 Ah
+      // resolution, while SOC itself is a whole percent.
+      const remainingAh = isFiniteNumber(msg.remainingCapacityAh)
+        ? msg.remainingCapacityAh
+        : isFiniteNumber(msg.soc) ? (msg.soc / 100) * msg.fullChargeCapacityAh : undefined
+      if (isFiniteNumber(remainingAh)) {
+        values.push({ path: p('capacityRemaining'), value: remainingAh * msg.packVoltage * 3600 })
 
         // Only meaningful while discharging (current < 0, per SignalK's
         // sign convention) - charging or idle has no "time until empty".
         const avgCurrent = isFiniteNumber(msg.current) ? smoothCurrent(id, msg.current) : undefined
         if (isFiniteNumber(avgCurrent) && avgCurrent < -MIN_DISCHARGE_CURRENT_A) {
           const timeRemainingS = (remainingAh / -avgCurrent) * 3600
-          values.push({ path: `${path}.capacity.timeRemaining`, value: timeRemainingS })
+          values.push({ path: p('timeRemaining'), value: timeRemainingS })
         }
+      }
+    }
+
+    const alarm = protectionAlarm(msg)
+    if (alarm) {
+      values.push({
+        path: p('protectionStatus'),
+        value: { protections: msg.protections ?? [], faults: msg.faults ?? [], warnings: msg.warnings ?? [] }
+      })
+      // Notifications only on change: re-sending the same state every few
+      // seconds would re-trigger alarm sounds in some clients.
+      const key = `${alarm.state}|${alarm.message}`
+      if (lastAlarmKey.get(id) !== key) {
+        lastAlarmKey.set(id, key)
+        values.push({ path: p('protectionAlarm'), value: alarm })
       }
     }
 
@@ -343,6 +484,8 @@ module.exports = function (app) {
     }
     lastReadings.clear()
     smoothedCurrent.clear()
+    pathsById.clear()
+    lastAlarmKey.clear()
     statusText = ''
     app.setPluginStatus('Stopped')
   }

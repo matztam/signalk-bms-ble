@@ -493,10 +493,9 @@ class WattcycleProtocol(Protocol):
 
     @staticmethod
     def _crc16_modbus(data: bytes) -> int:
-        # Identical algorithm to DalyProtocol._crc16_modbus - see
-        # wattcycle.js's crc16Modbus comment for why this standard
-        # Modbus CRC16 matches wattcycle_ble's table-based
-        # implementation despite looking different at a glance.
+        # Identical algorithm to DalyProtocol._crc16_modbus, but
+        # WattCycle sends the result high byte first (see wattcycle.js's
+        # frameCrc comment), unlike Daly/Modbus RTU.
         crc = 0xFFFF
         for b in data:
             crc ^= b
@@ -507,7 +506,7 @@ class WattcycleProtocol(Protocol):
     def request(self) -> bytes:
         frame = bytes([0x7E, 0x00, 0x01, 0x03, 0x00, self.DP_ANALOG_QUANTITY, 0x00, 0x00])
         crc = self._crc16_modbus(frame)
-        return frame + bytes([crc & 0xFF, (crc >> 8) & 0xFF, self.FRAME_TAIL])
+        return frame + bytes([(crc >> 8) & 0xFF, crc & 0xFF, self.FRAME_TAIL])
 
     def feed(self, chunk: bytes):
         self._buf += chunk
@@ -538,7 +537,7 @@ class WattcycleProtocol(Protocol):
         if frame[3] == 0x86:  # device-reported error
             return None
 
-        crc_expected = frame[total - 3] | (frame[total - 2] << 8)
+        crc_expected = (frame[total - 3] << 8) | frame[total - 2]
         crc_actual = self._crc16_modbus(frame[: total - 3])
         if crc_expected != crc_actual:
             return None
