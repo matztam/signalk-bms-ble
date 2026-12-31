@@ -529,3 +529,41 @@ test('WattCycle: a confirmed frame head is kept even if a later connection gets 
   }
   await worker.stop()
 })
+
+test('WattCycle: an auth sequence from an earlier connection does not send on a reconnect of the same handle', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { handles, worker } = wattcycleSetup()
+  worker.start()
+  await flush()
+  const h = handles[0]
+  const onDisconnect = h.onDisconnect.mock.calls[0].arguments[0]
+  const onConnect = h.onConnect.mock.calls[0].arguments[0]
+  // drop and reconnect while the first auth is still in its 500 ms wait
+  t.mock.timers.tick(200)
+  onDisconnect()
+  onConnect()
+  await flush()
+  t.mock.timers.tick(300) // first wait done, second still running
+  await flush()
+  const productRequests = () => h.write.mock.calls.filter((c) => c.arguments[1].equals?.(wattcycle.buildRequest(wattcycle.DP_PRODUCT_INFO))).length
+  assert.equal(productRequests(), 0)
+  t.mock.timers.tick(200)
+  await flush()
+  assert.equal(productRequests(), 1)
+  await worker.stop()
+})
+
+test('WattCycle: warning info that stopped arriving is flagged on the next reading instead of reused', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  const { readings, worker, notify } = wattcycleSetup()
+  worker.start()
+  await flush()
+  notify(WATTCYCLE_WARNING)
+  notify(WATTCYCLE_ANALOG)
+  assert.deepEqual(readings.at(-1).protections, [])
+  t.mock.timers.tick(3 * wattcycle.REQUEST_INTERVAL_MS + 1)
+  notify(WATTCYCLE_ANALOG)
+  assert.equal(readings.at(-1).protections, undefined)
+  assert.equal(readings.at(-1).warningInfoUnavailable, true)
+  await worker.stop()
+})

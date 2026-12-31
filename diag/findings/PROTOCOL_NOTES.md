@@ -639,5 +639,12 @@ mit den echten Geräte-Frames aus wattcycle_ble's `tests/test_protocol.py`
   Zellfühler die Platine. Vorher war es immer die Platine.
 - Zusätzlich veröffentlicht: Zyklen, SOH (nur neuere Protokollvariante),
   Nennkapazität, Platinentemperatur, Restkapazität direkt vom BMS.
+- **Warnregister 2 hat eine andere Bitfolge als Statusregister 2**
+  (wattcycle_ble `models.py`): Bit 4/5/6 sind dort Umgebung hoch,
+  Umgebung tief, MOSFET hoch statt MOSFET hoch, Umgebung hoch, Umgebung
+  tief. bt-sensors nutzt für beide dieselbe Tabelle.
+- Kommt 15 s keine Antwort auf 0x8D, werden `protectionStatus` und das
+  Balancing mit `null` ungültig gemacht und der Alarm geht auf `warn`
+  („unavailable“), nicht auf `normal`.
 
 Weiterhin offen: Test am Gerät über die Server-BLE-API.

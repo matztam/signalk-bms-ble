@@ -349,6 +349,10 @@ module.exports = function (app) {
   // protection or a hardware fault means the BMS has cut off or is about
   // to - alarm; warnings are the BMS's own pre-limit thresholds - warn.
   function protectionAlarm (msg) {
+    if (msg.warningInfoUnavailable) {
+      // Unknown is not "normal": a tripped protection may still be active.
+      return { state: 'warn', method: ['visual'], message: 'protection status unavailable - the BMS stopped answering warning-info requests' }
+    }
     if (!Array.isArray(msg.protections) && !Array.isArray(msg.faults) && !Array.isArray(msg.warnings)) return null
     const protections = msg.protections ?? []
     const faults = msg.faults ?? []
@@ -452,11 +456,20 @@ module.exports = function (app) {
       }
     }
 
+    // Warning info expired (WattCycle stopped answering DP 0x8D): null
+    // invalidates the last published flags in SignalK, which omitting
+    // them would not.
+    if (msg.warningInfoUnavailable && Array.isArray(msg.cellVoltages)) {
+      msg.cellVoltages.forEach((_, i) => values.push({ path: p('cellBalancing', i), value: null }))
+    }
+
     const alarm = protectionAlarm(msg)
     if (alarm) {
       values.push({
         path: p('protectionStatus'),
-        value: { protections: msg.protections ?? [], faults: msg.faults ?? [], warnings: msg.warnings ?? [] }
+        value: msg.warningInfoUnavailable
+          ? null
+          : { protections: msg.protections ?? [], faults: msg.faults ?? [], warnings: msg.warnings ?? [] }
       })
       // Notifications only on change: re-sending the same state every few
       // seconds would re-trigger alarm sounds in some clients.

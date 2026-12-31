@@ -300,3 +300,15 @@ test('a truncated payload is rejected instead of throwing', () => {
 test('AUTH_KEY is the literal "HiLink" bytes required before reads work', () => {
   assert.equal(wattcycle.AUTH_KEY.toString('ascii'), 'HiLink')
 })
+
+test('warning register 2 uses its own bit order for the temperature bits (wattcycle_ble models.py)', () => {
+  const data = Buffer.from([
+    4, 0, 0, 0, 0, 3, 0, 0, 0, 0, 0, 0, 0,
+    0, 0b00010000, 0, 0, 0, 0, 0, // status 2 bit 4: MOSFET high temperature
+    0, 0b01110000, // warning 2 bits 4-6
+    0
+  ])
+  const [frame] = new wattcycle.WattcycleFrameAssembler().feed(buildResponseFrame(data, { dp: 0x8d }))
+  assert.deepEqual(frame.warning.protections, ['MOSFET high temperature'])
+  assert.deepEqual(frame.warning.warnings, ['ambient high temperature', 'ambient low temperature', 'MOSFET high temperature'])
+})

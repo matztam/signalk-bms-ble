@@ -558,3 +558,19 @@ test('schema offers every overridable value in the per-device paths list', () =>
   assert.ok(paths.items.properties.value.enum.includes('protectionAlarm'))
   assert.equal(paths.items.properties.value.enum.length, paths.items.properties.value.enumNames.length)
 })
+
+test('expired warning info invalidates protection status and balancing and raises an "unavailable" warn', () => {
+  const app = createApp()
+  const plugin = pluginFactory(app)
+  plugin.start({ devices: [{ id: 'lfp1', type: 'wattcycle', address: '11:11:11:11:11:11' }] })
+
+  FakeBleWorker.lastInstance.onReading(wattcycleReading({ protections: ['cell overcharge'], faults: [], warnings: [], balancing: [true, false, false, false] }))
+  FakeBleWorker.lastInstance.onReading(wattcycleReading({ warningInfoUnavailable: true }))
+
+  const values = deltaValues(app)
+  assert.equal(values['electrical.batteries.lfp1.protectionStatus'], null)
+  assert.equal(values['electrical.batteries.lfp1.cellVoltages.1.balancing'], null)
+  const sent = notifications(app, 'notifications.electrical.batteries.lfp1.protectionStatus')
+  assert.deepEqual(sent.map((n) => n.state), ['alarm', 'warn'])
+  assert.match(sent[1].message, /unavailable/)
+})

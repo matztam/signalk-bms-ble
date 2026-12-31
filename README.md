@@ -26,7 +26,10 @@ management systems over Bluetooth LE, and publishes them under
   protection, fault and warning flags (as a SignalK notification). Both
   frame heads in use (`0x7E`, `0x1E`) are handled: if a connection gets no
   valid answer within the 20 s data timeout, the next attempt uses the
-  other one.
+  other one. The extra values, the alarm and the frame-head switch need
+  the server BLE API (signalk-server 2.31.0 or newer); the Python
+  fallback reads only the common values, the temperatures and frame head
+  `0x7E`.
 
 All three protocols have variants across firmware/board generations that
 use different byte offsets for the same fields (see
