@@ -515,3 +515,141 @@ Nutzt dieselben Pfade wie das Temperatur-Feature (`temperature`,
 liefert MOS/PCB/Zell-Temperaturen im selben Frame wie die übrigen
 Werte, kein zusätzlicher Request nötig (anders als bei Daly, wo die
 MOSFET-Temperatur eine größere Registeranfrage brauchte).
+
+## Temperatur-Felder (MOSFET + Batterie) hinzugefügt — UNVERIFIZIERT (2026-08-17)
+
+Ausgangspunkt: [Issue #2](https://github.com/matztam/signalk-bms-ble/issues/2)
+bittet um Temperaturauslesung ("bms semiconductor and batterie
+temperatures"), um bei einem 190A-Wassermacher-Entladestrom frühzeitig
+Übertemperatur zu erkennen. Zum Zeitpunkt der Implementierung waren keine
+BMS-Geräte für Live-Traffic erreichbar (Boot nicht zugänglich) — die
+folgenden Offsets sind **ausschließlich aus öffentlich dokumentierten
+Protokoll-Referenzen abgeleitet, nicht gegen echte Hardware verifiziert**,
+anders als alle anderen Felder in diesem Dokument. Bitte bei Gelegenheit
+gegen echte Geräte gegentesten und diesen Abschnitt entsprechend
+aktualisieren.
+
+### JK-BMS (JK02, `FIELD_OFFSET=32`)
+
+Quelle: github.com/syssi/esphome-jk-bms `docs/protocol-design-ble.md`,
+Abschnitt "Cell Info Frame Specification (JK02_32S)" — dieselbe
+Referenztabelle, gegen die `packVoltage`/`current`/`soc`/
+`fullChargeCapacityAh` oben bereits verifiziert wurden (alle vier landen
+exakt auf `dokumentierter Standard-Offset + 32`, was hohe Zuversicht
+gibt, dass dieselbe Verschiebung auch für die folgenden Felder gilt):
+
+- Power tube (MOSFET) temperature: Standard-Offset 144-145 → bei uns
+  **176-177** (`int16 LE`, ×0.1 → °C)
+- Temperature Sensor 1: Standard-Offset 162-163 → bei uns **194-195**
+- Temperature Sensor 2: Standard-Offset 164-165 → bei uns **196-197**
+
+Implementiert in `lib/protocols/jk.js`'s `readTempC()` (und gespiegelt in
+`ble_worker.py`'s `JkProtocol._parse()`). Werte außerhalb -60..150°C
+werden als "Sensor nicht angeschlossen/nicht plausibel" verworfen statt
+veröffentlicht (analog zum `implausibleReadingReason`-Muster für
+SOC/Spannung/Strom, aber pro-Feld statt die ganze Reading verwerfend, da
+ein fehlender Temperatursensor kein Grund ist, SOC/Spannung/Strom auch
+zu verwerfen).
+
+### Daly Smart BMS (D2-Dialekt)
+
+Quelle: github.com/syssi/esphome-daly-bms
+`docs/protocol-register-map.md`. Wichtiger Unterschied zu JK: die
+MOSFET-Temperatur liegt in "Real-time Block 2", das laut Doku ("D2 reads
+this block in a single frame (62 or 80 registers from 0x0000)") einen
+**größeren Request** braucht als die bisherigen 62 Register — der
+Request wurde deshalb von `0x3E` (62) auf `0x50` (80) erweitert
+(`REGISTER_COUNT` in `daly.js`/`ble_worker.py`).
+
+- Register `0x20`-`0x27` (bis zu 8 Sensoren): Batterietemperatur,
+  bereits im alten 62-Register-Bereich enthalten
+- Register `0x2D`/`0x2E`: Max./Min.-Batterietemperatur (nicht
+  implementiert — nur Sensor 1 wird als "die" Batterietemperatur
+  veröffentlicht, alle vorhandenen Sensoren zusätzlich als Liste)
+- Register `0x42`: **MOSFET-Temperatur** — braucht die Request-Erweiterung
+  auf 80 Register, sonst liegt das Register außerhalb der Antwort
+- Alle Temperatur-Register: `raw − 40 → °C` (fixer Offset, damit ein
+  vorzeichenloses Register auch negative Temperaturen abbilden kann)
+
+**Risiko, falls diese Registeradressen für unsere konkreten Geräte nicht
+stimmen sollten**: Da wir die bisherigen Felder (SOC/Spannung/Strom/
+Kapazität) bereits erfolgreich bei 62 Registern lasen, ist unklar, ob
+unsere spezifische Firmware/Hardware auch bei einer 80-Register-Anfrage
+noch korrekt (und nicht mit einem Fehler oder abgeschnitten) antwortet —
+das ist der einzige Teil dieser Änderung, der auch die *bestehenden*
+Felder theoretisch beeinträchtigen könnte, falls die Geräte strikt nur
+62 Register unterstützen. `parseNotification`/`feed()` sind aber bereits
+so geschrieben, dass eine kürzere Antwort (falls die Geräte den größeren
+Request ignorieren und trotzdem nur 62 Register zurückschicken) weiterhin
+korrekt geparst wird — nur `mosTemperatureC` bliebe dann unveröffentlicht
+statt eines Absturzes oder korrupter Werte in den übrigen Feldern.
+
+### SignalK-Pfade
+
+- `electrical.batteries.<id>.temperature` — Standard-SignalK-Pfad
+  (`dcQualities`, Definition aus `SignalK/specification`), Kelvin,
+  einzelner Wert (Batterietemperatur-Sensor 1)
+- `electrical.batteries.<id>.batteryTemperatures.<n>.temperature` —
+  Plugin-Erweiterungspfad für zusätzliche Sensoren (analog zu
+  `cellVoltages.<n>.voltage`)
+- `electrical.batteries.<id>.mosTemperature` — Plugin-Erweiterungspfad,
+  da die SignalK-Spec keinen Standard-Pfad für MOSFET-/
+  Halbleitertemperatur pro Batterie kennt (nur `regulatorTemperature`
+  bei anderen elektrischen Geräten wie Chargern, nicht bei `batteries`)
+
+## WattCycle: CRC-Byte-Reihenfolge, Auth-Ablauf, 0x8D/0x92, Kopfwechsel (2026-12-31)
+
+Abgleich mit der JavaScript-Portierung in bt-sensors-plugin-sk
+(`sensor_classes/wattcycle/`), die zwei WattCycle-BMS an Bord liest, und
+mit den echten Geräte-Frames aus wattcycle_ble's `tests/test_protocol.py`
+(XDZN_001_EF2F, Firmware `WT12_20004SW10_L447`).
+
+- **CRC steht High-Byte zuerst im Frame**, anders als bei Modbus RTU und
+  Daly. Der Algorithmus ist der Standard-Modbus-CRC16 (das stimmt), aber
+  die Lookup-Tabellen-Variante der Referenz liefert `(lo << 8) | hi` und
+  schreibt das big-endian. Der echte Analog-Quantity-Frame
+  (`… 4b 22 0d`) besteht die Prüfung nur big-endian; little-endian
+  verwarf der Assembler jeden echten Frame, und die gesendete Anfrage
+  (`7e 00 01 03 00 8c 00 00 42 99 0d`) wich von der ab, die bt-sensors an
+  echte Geräte schickt (`… 99 42 0d`). Korrigiert in `wattcycle.js` und
+  `ble_worker.py`; die Tests prüfen jetzt gegen die echten Frames statt
+  gegen selbst erzeugte.
+- **Auth nicht mehr als `init`**, sondern per `handle.write()`, sobald
+  `subscribeGATT()` zurückkommt (Notifications sind dann an) und nach jeder
+  Neuverbindung des Servers (`handle.onConnect`). Damit gilt dieselbe
+  Reihenfolge wie bei wattcycle_ble und bt-sensors, inklusive 0,5 s
+  Wartezeit vor der ersten Anfrage. Der erste `periodicWrite` kommt erst
+  nach `intervalMs`, also immer danach. Geschrieben wird erst mit Antwort
+  (bt-sensors, an echten Geräten erprobt), bei Fehler ohne Antwort
+  (wattcycle_ble).
+- **DP 0x92** (Firmware, Hersteller, Seriennummer) einmal je Verbindung,
+  **DP 0x8D** (Schutz, Fehler, Warnungen, Balancing) nach jeder
+  vollständigen 0x8C-Antwort per `handle.write()`. Zwei `periodicWrite`
+  würden gleichzeitig senden; so ist immer nur eine Anfrage offen.
+- **Frame-Kopf 0x7E/0x1E**: Manche Firmware antwortet nur auf 0x1E
+  (bt-sensors probiert beide mit DP 0x92). Liefert eine Verbindung bis zum
+  Daten-Watchdog (20 s) keinen einzigen gültigen Frame, nimmt der nächste
+  Versuch den anderen Kopf. Ein Kopf, der einmal geantwortet hat, bleibt.
+  Am Gerät bestätigt (31.12.): Eine Einheit mit Firmware
+  `WT12_20004SW10_L144` antwortet nur auf 0x1E. Der bestätigte Kopf wird
+  je MAC in `wattcycle-frame-heads.json` im Datenordner des Plugins
+  gemerkt; nach einem Neustart gilt er für den ersten Versuch. Antwortet
+  er nicht mehr, wechselt der Watchdog trotzdem.
+- **Assembler robuster**: prüft Adresse `0x01` und Funktionscode
+  `0x03`/`0x86` vor dem Längenfeld, begrenzt die Länge auf 512 Byte,
+  verwirft bei CRC-Fehler nur ein Byte statt des ganzen Frames und liefert
+  mehrere Frames aus einer Notification. Zu kurze Nutzdaten werfen keine
+  Exception mehr.
+- **Batterietemperatur** = wärmster Zellfühler (wie bt-sensors), ohne
+  Zellfühler die Platine. Vorher war es immer die Platine.
+- Zusätzlich veröffentlicht: Zyklen, SOH (nur neuere Protokollvariante),
+  Nennkapazität, Platinentemperatur, Restkapazität direkt vom BMS.
+- **Warnregister 2 hat eine andere Bitfolge als Statusregister 2**
+  (wattcycle_ble `models.py`): Bit 4/5/6 sind dort Umgebung hoch,
+  Umgebung tief, MOSFET hoch statt MOSFET hoch, Umgebung hoch, Umgebung
+  tief. bt-sensors nutzt für beide dieselbe Tabelle.
+- Kommt 15 s keine Antwort auf 0x8D, werden `protectionStatus` und das
+  Balancing mit `null` ungültig gemacht und der Alarm geht auf `warn`
+  („unavailable“), nicht auf `normal`.
+
+Weiterhin offen: Test am Gerät über die Server-BLE-API.

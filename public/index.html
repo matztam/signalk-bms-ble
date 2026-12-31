@@ -178,18 +178,49 @@
     const capacityAhValue = hasCapacity ? actualJ / voltage / 3600 : null
     const timeRemainingText = Number.isFinite(timeRemainingS) ? formatDuration(timeRemainingS) : null
 
+    const KELVIN_TO_CELSIUS = -273.15
+    const batteryTempK = battery?.temperature?.value
+    const mosTempK = battery?.mosTemperature?.value
+    const tempMetrics = []
+    if (Number.isFinite(batteryTempK)) {
+      tempMetrics.push(`<div class="metric"><span class="label">Battery temp</span><span class="value">${(batteryTempK + KELVIN_TO_CELSIUS).toFixed(1)} °C</span></div>`)
+    }
+    if (Number.isFinite(mosTempK)) {
+      tempMetrics.push(`<div class="metric"><span class="label">MOSFET temp</span><span class="value">${(mosTempK + KELVIN_TO_CELSIUS).toFixed(1)} °C</span></div>`)
+    }
+    const pcbTempK = battery?.pcbTemperature?.value
+    if (Number.isFinite(pcbTempK)) {
+      tempMetrics.push(`<div class="metric"><span class="label">Board temp</span><span class="value">${(pcbTempK + KELVIN_TO_CELSIUS).toFixed(1)} °C</span></div>`)
+    }
+    const cycles = battery?.cycles?.value
+    if (Number.isFinite(cycles)) {
+      tempMetrics.push(`<div class="metric"><span class="label">Cycles</span><span class="value">${cycles}</span></div>`)
+    }
+    const soh = battery?.capacity?.stateOfHealth?.value
+    if (Number.isFinite(soh)) {
+      tempMetrics.push(`<div class="metric"><span class="label">Health</span><span class="value">${(soh * 100).toFixed(0)}%</span></div>`)
+    }
+
+    // WattCycle: active protections, faults and warnings reported by the BMS
+    const ps = battery?.protectionStatus?.value
+    const alarms = ps && typeof ps === 'object'
+      ? [...(ps.protections || []).map((x) => `protection: ${x}`), ...(ps.faults || []).map((x) => `fault: ${x}`), ...(ps.warnings || []).map((x) => `warning: ${x}`)]
+      : []
+    const alarmText = alarms.length > 0 ? `<p class="sub">⚠ ${escapeHtml(alarms.join(', '))}</p>` : ''
+
     const cellVoltages = battery?.cellVoltages && typeof battery.cellVoltages === 'object'
       ? Object.entries(battery.cellVoltages)
-        .map(([n, c]) => [Number(n), c?.voltage?.value])
+        .map(([n, c]) => [Number(n), c?.voltage?.value, c?.balancing?.value === 1])
         .filter(([, v]) => Number.isFinite(v))
         .sort((a, b) => a[0] - b[0])
       : []
     const cells = cellVoltages.length > 0
-      ? `<div class="cells">${cellVoltages.map(([n, v]) => `<div class="cell"><span class="cell-n">${n}</span>${v.toFixed(3)} V</div>`).join('')}</div>`
+      ? `<div class="cells">${cellVoltages.map(([n, v, balancing]) => `<div class="cell"><span class="cell-n">${n}</span>${v.toFixed(3)} V${balancing ? ' ⇄' : ''}</div>`).join('')}</div>`
       : ''
 
     return `<section class="card">
       <h2>${title} <span class="status-dot ${stale ? 'stale' : 'ok'}" aria-hidden="true"></span></h2>
+      ${alarmText}
       <div class="soc-row">
         <div class="soc-bar"><div class="soc-fill ${socClass}" style="width:${Math.max(0, Math.min(100, socPct))}%"></div></div>
         <div class="soc-num">${socPct.toFixed(0)}%</div>
@@ -201,6 +232,7 @@
           ? `<div class="metric"><span class="label">Capacity</span><span class="value">${capacityAhValue.toFixed(1)} Ah</span></div>
              <div class="metric"><span class="label">Time remaining</span><span class="value">${timeRemainingText || '—'}</span></div>`
           : ''}
+        ${tempMetrics.join('')}
       </div>
       ${cells}
       <p class="at">Last update: ${latest ? formatTime(latest) : '?'}</p>

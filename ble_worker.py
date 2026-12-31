@@ -315,7 +315,11 @@ class JkProtocol(Protocol):
             v = u32(pos)
             return v - 0x100000000 if v & 0x80000000 else v
 
-        return {
+        def i16(pos):
+            v = frame[pos] | (frame[pos + 1] << 8)
+            return v - 0x10000 if v & 0x8000 else v
+
+        reading = {
             "cellVoltages": cell_voltages,
             "packVoltage": u32(118 + off) / 1000,
             "current": i32(126 + off) / 1000,
@@ -331,6 +335,25 @@ class JkProtocol(Protocol):
             # 130, unshifted) - both agree (105.000 Ah on this hardware).
             "fullChargeCapacityAh": u32(146 + off) / 1000,
         }
+
+        # Temperature fields, unverified against real hardware - mirrors
+        # lib/protocols/jk.js's readTempC; see that file's comment for the
+        # documented standard-layout positions this is based on.
+        def temp_c(standard_offset):
+            t = i16(standard_offset + off) / 10
+            return t if -60 < t < 150 else None
+
+        mos_temp_c = temp_c(144)
+        if mos_temp_c is not None:
+            reading["mosTemperatureC"] = mos_temp_c
+        temp1_c = temp_c(162)
+        if temp1_c is not None:
+            reading["batteryTemperatureC"] = temp1_c
+        temp2_c = temp_c(164)
+        if temp2_c is not None:
+            reading["batteryTemperature2C"] = temp2_c
+
+        return reading
 
 
 class DalyProtocol(Protocol):
@@ -354,8 +377,13 @@ class DalyProtocol(Protocol):
                 crc = (crc >> 1) ^ 0xA001 if crc & 1 else crc >> 1
         return crc & 0xFFFF
 
+    # 80 registers (0x0000-0x004F) instead of the 62 (0x3E) used before the
+    # temperature feature - see lib/protocols/daly.js's REGISTER_COUNT
+    # comment for the register-map source and reasoning.
+    REGISTER_COUNT = 0x50
+
     def request(self) -> bytes:
-        frame = bytes([0xD2, 0x03, 0x00, 0x00, 0x00, 0x3E])
+        frame = bytes([0xD2, 0x03, 0x00, 0x00, 0x00, self.REGISTER_COUNT])
         crc = self._crc16_modbus(frame)
         return frame + bytes([crc & 0xFF, (crc >> 8) & 0xFF])
 
@@ -374,15 +402,28 @@ class DalyProtocol(Protocol):
             return None
         return self._parse(payload)
 
+    # Daly encodes temperatures as raw - 40 -> degC. Unverified against
+    # real hardware - mirrors lib/protocols/daly.js's readTempC.
+    TEMP_ZERO_OFFSET = 40
+
     def _parse(self, payload: bytes) -> dict:
         def reg(i):
             pos = i * 2
+            if pos + 1 >= len(payload):
+                return None
             return (payload[pos] << 8) | payload[pos + 1]
 
-        cell_count = reg(0x31)
+        def temp_c(i):
+            raw = reg(i)
+            if raw is None:
+                return None
+            t = raw - self.TEMP_ZERO_OFFSET
+            return t if -40 < t < 150 else None
+
+        cell_count = reg(0x31) or 0
         cell_voltages = [reg(i) / 1000 for i in range(cell_count)]
 
-        return {
+        reading = {
             "cellVoltages": cell_voltages,
             "packVoltage": reg(0x28) / 10,
             "current": (reg(0x29) - self.CURRENT_OFFSET) / 10,
@@ -394,6 +435,22 @@ class DalyProtocol(Protocol):
             # JkProtocol's fullChargeCapacityAh below.
             "fullChargeCapacityAh": reg(0x30) / 10,
         }
+
+        # Registers 0x20-0x27 (up to 8 sensors) - see
+        # lib/protocols/daly.js's parse() for details.
+        battery_temps_c = [t for i in range(8) if (t := temp_c(0x20 + i)) is not None]
+        if battery_temps_c:
+            reading["batteryTemperatureC"] = battery_temps_c[0]
+            reading["batteryTemperaturesC"] = battery_temps_c
+
+        # Register 0x42 - only present when the request read 80 registers
+        # (see REGISTER_COUNT above); reg()'s length guard handles a reply
+        # from firmware that only honors the smaller 62-register form.
+        mos_temp_c = temp_c(0x42)
+        if mos_temp_c is not None:
+            reading["mosTemperatureC"] = mos_temp_c
+
+        return reading
 
 
 class WattcycleProtocol(Protocol):
@@ -436,10 +493,9 @@ class WattcycleProtocol(Protocol):
 
     @staticmethod
     def _crc16_modbus(data: bytes) -> int:
-        # Identical algorithm to DalyProtocol._crc16_modbus - see
-        # wattcycle.js's crc16Modbus comment for why this standard
-        # Modbus CRC16 matches wattcycle_ble's table-based
-        # implementation despite looking different at a glance.
+        # Identical algorithm to DalyProtocol._crc16_modbus, but
+        # WattCycle sends the result high byte first (see wattcycle.js's
+        # frameCrc comment), unlike Daly/Modbus RTU.
         crc = 0xFFFF
         for b in data:
             crc ^= b
@@ -450,7 +506,7 @@ class WattcycleProtocol(Protocol):
     def request(self) -> bytes:
         frame = bytes([0x7E, 0x00, 0x01, 0x03, 0x00, self.DP_ANALOG_QUANTITY, 0x00, 0x00])
         crc = self._crc16_modbus(frame)
-        return frame + bytes([crc & 0xFF, (crc >> 8) & 0xFF, self.FRAME_TAIL])
+        return frame + bytes([(crc >> 8) & 0xFF, crc & 0xFF, self.FRAME_TAIL])
 
     def feed(self, chunk: bytes):
         self._buf += chunk
@@ -481,7 +537,7 @@ class WattcycleProtocol(Protocol):
         if frame[3] == 0x86:  # device-reported error
             return None
 
-        crc_expected = frame[total - 3] | (frame[total - 2] << 8)
+        crc_expected = (frame[total - 3] << 8) | frame[total - 2]
         crc_actual = self._crc16_modbus(frame[: total - 3])
         if crc_expected != crc_actual:
             return None

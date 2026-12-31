@@ -2,6 +2,43 @@
 
 ## 0.3.0
 
+- WattCycle: fix the CRC byte order (high byte first on the wire, unlike
+  Modbus RTU/Daly). Before, every real frame was rejected and the
+  request was not the one real units answer; checked against frames
+  captured from a real XDZN unit (also in the Python fallback).
+- WattCycle: write the auth key after notifications are enabled (and
+  again after every reconnect) through the GATT handle instead of as an
+  init write, matching the order wattcycle_ble and bt-sensors-plugin-sk
+  use on real hardware.
+- WattCycle: read warning info (DP 0x8D) after every measurement and
+  product info (DP 0x92) once per connection. New: cycles, state of
+  health, design capacity, board temperature, per-cell balancing,
+  protection/fault/warning flags (`protectionStatus`) and a
+  `notifications.electrical.batteries.<id>.protectionStatus` notification
+  (faults: alarm with sound; tripped protections: warn; warnings: alert).
+  `capacity.remaining` now uses the BMS's own remaining Ah, and
+  `temperature` the hottest cell sensor instead of the board sensor.
+- WattCycle: switch between the two frame heads (0x7E/0x1E) when a
+  connection gets no valid answer before the data timeout, and remember
+  the head that answered per Bluetooth address across restarts (plugin
+  data directory, `wattcycle-frame-heads.json`).
+- New per-device setting `paths` to replace the SignalK path of any
+  published value (all BMS types), e.g. to keep the paths used by
+  bt-sensors-plugin-sk; see README "Custom paths".
+- Per-device request interval `pollInterval` (Daly, WattCycle; 1-300 s,
+  default 5), with the data timeout scaled to it.
+- Units and descriptions for every published path, custom paths
+  included, through the server's `setDefaultMetadata` (keeps what the
+  user set).
+- New values `bluetooth.rssi` (from the server's device table) and
+  `bluetooth.reachable` (1/0), both overridable like the other paths.
+- A custom path of `-` turns a single value off.
+- Publish each device under its own `$source` (`signalk-bms-ble.<id>`)
+  instead of `signalk-bms-ble.XX`, so several BMS can be told apart in
+  source priorities and loggers.
+- Status page: cycles, state of health, board temperature, balancing
+  cells and active WattCycle protections.
+
 - Add WattCycle/XDZN Smart BMS support (WATT protocol), requested in
   [#1](https://github.com/matztam/signalk-bms-ble/issues/1). New device
   type `wattcycle`. Ported from the independently-authored,
@@ -18,6 +55,23 @@
   of the order wattcycle_ble's own verified-working implementation
   uses. The Python fallback backend does not have this risk. If you
   have this hardware, please test and report back via the issue.
+
+- Add battery and MOSFET/semiconductor temperature readings for both
+  JK-BMS and Daly Smart BMS, requested in
+  [#2](https://github.com/matztam/signalk-bms-ble/issues/2). New paths:
+  `electrical.batteries.<id>.temperature` (standard SignalK path, the
+  primary battery temperature sensor, Kelvin),
+  `electrical.batteries.<id>.batteryTemperatures.<n>.temperature`
+  (per-sensor, for BMS models reporting more than one), and
+  `electrical.batteries.<id>.mosTemperature` (plugin-specific extension
+  path - the SignalK battery schema has no standard field for this).
+  Daly's request now reads 80 registers instead of 62 to reach the
+  MOSFET-temperature register.
+  **These fields are unverified against real hardware** - based on the
+  documented JK02/Daly-D2 register layouts (see
+  `diag/findings/PROTOCOL_NOTES.md` for sources), not a live device this
+  project currently has access to. If you have a device with temperature
+  sensors, please open an issue confirming whether the values look right.
 
 ## 0.2.3
 
