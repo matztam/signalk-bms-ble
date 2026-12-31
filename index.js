@@ -1,5 +1,7 @@
 'use strict'
 
+const fs = require('node:fs')
+const path = require('node:path')
 const BleWorker = require('./lib/bleWorker')
 const BleApiWorker = require('./lib/bleApiWorker')
 
@@ -291,7 +293,9 @@ module.exports = function (app) {
     bleWorker = new WorkerClass({
       app,
       devices,
-      onReading: (msg) => publishReading(msg)
+      onReading: (msg) => publishReading(msg),
+      wattcycleHeads: loadWattcycleHeads(),
+      onWattcycleHeadConfirmed: saveWattcycleHead
     })
     bleWorker.start()
 
@@ -299,6 +303,36 @@ module.exports = function (app) {
     statusText = `Running (${mode}) — polling ${devices.length} device(s): ${devices.map((d) => d.id).join(', ')}`
     if (disabled.length > 0) statusText += ` (${disabled.length} disabled: ${disabled.map((d) => d.id).join(', ')})`
     app.setPluginStatus(statusText)
+  }
+
+  // WattCycle frame head per MAC that answered on an earlier run (see
+  // bleApiWorker.js), kept in the plugin's data directory so a restart
+  // does not cost a 20 s watchdog round with the wrong head first.
+  const WATTCYCLE_HEADS_FILE = 'wattcycle-frame-heads.json'
+
+  function wattcycleHeadsPath () {
+    return typeof app.getDataDirPath === 'function' ? path.join(app.getDataDirPath(), WATTCYCLE_HEADS_FILE) : null
+  }
+
+  function loadWattcycleHeads () {
+    const file = wattcycleHeadsPath()
+    if (!file) return {}
+    try {
+      const heads = JSON.parse(fs.readFileSync(file, 'utf8'))
+      return heads && typeof heads === 'object' ? heads : {}
+    } catch (err) {
+      if (err.code !== 'ENOENT') app.debug(`could not read ${file}: ${err.message}`)
+      return {}
+    }
+  }
+
+  function saveWattcycleHead (mac, head) {
+    const file = wattcycleHeadsPath()
+    if (!file) return
+    const heads = { ...loadWattcycleHeads(), [mac]: head }
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    fs.writeFileSync(file, JSON.stringify(heads, null, 2))
+    app.debug(`WattCycle ${mac}: frame head 0x${head.toString(16)} stored`)
   }
 
   function publishReading (msg) {

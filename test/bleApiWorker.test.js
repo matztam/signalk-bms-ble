@@ -567,3 +567,62 @@ test('WattCycle: warning info that stopped arriving is flagged on the next readi
   assert.equal(readings.at(-1).warningInfoUnavailable, true)
   await worker.stop()
 })
+
+function wattcycleSetupWith (options) {
+  const setup = createApp()
+  const confirmed = []
+  const worker = new BleApiWorker({
+    app: setup.app,
+    devices: [{ id: 'wattcycle1', type: 'wattcycle', address: '11:22:33:44:55:68' }],
+    onReading: () => {},
+    onWattcycleHeadConfirmed: (mac, head) => confirmed.push([mac, head]),
+    ...options
+  })
+  const notify = (data) => setup.notificationCallbacks.get('11:22:33:44:55:68')(wattcycle.NOTIFY_CHAR, data)
+  const headOf = (call) => Buffer.from(setup.subscribeGATT.mock.calls[call].arguments[0].periodicWrite[0].data, 'hex')[0]
+  return { ...setup, worker, notify, headOf, confirmed }
+}
+
+test('WattCycle: a remembered frame head is tried first', async () => {
+  const { worker, headOf, notify, confirmed } = wattcycleSetupWith({ wattcycleHeads: { '11:22:33:44:55:68': 0x1e } })
+  worker.start()
+  await flush()
+  assert.equal(headOf(0), 0x1e)
+  notify(WATTCYCLE_ANALOG)
+  // already remembered: nothing new to store
+  assert.deepEqual(confirmed, [])
+  await worker.stop()
+})
+
+test('WattCycle: a newly confirmed frame head is reported once for storing', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'] })
+  const { worker, notify, confirmed } = wattcycleSetupWith({})
+  worker.start()
+  await flush()
+  for (let i = 0; i < 5; i++) t.mock.timers.tick(5000)
+  await flush()
+  notify(WATTCYCLE_ANALOG)
+  notify(WATTCYCLE_ANALOG)
+  assert.deepEqual(confirmed, [['11:22:33:44:55:68', 0x1e]])
+  await worker.stop()
+})
+
+test('WattCycle: a remembered head that no longer answers is still switched by the watchdog', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'] })
+  const { worker, headOf } = wattcycleSetupWith({ wattcycleHeads: { '11:22:33:44:55:68': 0x1e } })
+  worker.start()
+  await flush()
+  for (let i = 0; i < 5; i++) t.mock.timers.tick(5000)
+  await flush()
+  assert.equal(headOf(0), 0x1e)
+  assert.equal(headOf(1), 0x7e)
+  await worker.stop()
+})
+
+test('WattCycle: invalid remembered heads are ignored', async () => {
+  const { worker, headOf } = wattcycleSetupWith({ wattcycleHeads: { '11:22:33:44:55:68': 0x42 } })
+  worker.start()
+  await flush()
+  assert.equal(headOf(0), 0x7e)
+  await worker.stop()
+})

@@ -630,6 +630,11 @@ mit den echten Geräte-Frames aus wattcycle_ble's `tests/test_protocol.py`
   (bt-sensors probiert beide mit DP 0x92). Liefert eine Verbindung bis zum
   Daten-Watchdog (20 s) keinen einzigen gültigen Frame, nimmt der nächste
   Versuch den anderen Kopf. Ein Kopf, der einmal geantwortet hat, bleibt.
+  Am Gerät bestätigt (31.12.): Eine Einheit mit Firmware
+  `WT12_20004SW10_L144` antwortet nur auf 0x1E. Der bestätigte Kopf wird
+  je MAC in `wattcycle-frame-heads.json` im Datenordner des Plugins
+  gemerkt; nach einem Neustart gilt er für den ersten Versuch. Antwortet
+  er nicht mehr, wechselt der Watchdog trotzdem.
 - **Assembler robuster**: prüft Adresse `0x01` und Funktionscode
   `0x03`/`0x86` vor dem Längenfeld, begrenzt die Länge auf 512 Byte,
   verwirft bei CRC-Fehler nur ein Byte statt des ganzen Frames und liefert

@@ -26,7 +26,9 @@ management systems over Bluetooth LE, and publishes them under
   protection, fault and warning flags (as a SignalK notification). Both
   frame heads in use (`0x7E`, `0x1E`) are handled: if a connection gets no
   valid answer within the 20 s data timeout, the next attempt uses the
-  other one. The extra values, the alarm and the frame-head switch need
+  other one. A head that answered is remembered per Bluetooth address in
+  the plugin's data directory (`wattcycle-frame-heads.json`), so after a
+  restart the first attempt already uses it. The extra values, the alarm and the frame-head switch need
   the server BLE API (signalk-server 2.31.0 or newer); the Python
   fallback reads only the common values, the temperatures and frame head
   `0x7E`.

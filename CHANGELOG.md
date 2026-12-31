@@ -19,7 +19,9 @@
   `capacity.remaining` now uses the BMS's own remaining Ah, and
   `temperature` the hottest cell sensor instead of the board sensor.
 - WattCycle: switch between the two frame heads (0x7E/0x1E) when a
-  connection gets no valid answer before the data timeout.
+  connection gets no valid answer before the data timeout, and remember
+  the head that answered per Bluetooth address across restarts (plugin
+  data directory, `wattcycle-frame-heads.json`).
 - New per-device setting `paths` to replace the SignalK path of any
   published value (all BMS types), e.g. to keep the paths used by
   bt-sensors-plugin-sk; see README "Custom paths".

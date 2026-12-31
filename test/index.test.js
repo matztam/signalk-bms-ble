@@ -12,8 +12,10 @@ const path = require('node:path')
 const bleWorkerPath = require.resolve('../lib/bleWorker')
 
 class FakeBleWorker {
-  constructor ({ onReading }) {
+  constructor (options) {
+    const { onReading } = options
     FakeBleWorker.lastInstance = this
+    this.options = options
     this.onReading = onReading
     this.started = false
     this.stopped = false
@@ -589,4 +591,36 @@ test('each device publishes under its own $source (signalk-bms-ble.<id>)', () =>
   const updates = app.handleMessage.mock.calls.map((c) => c.arguments[1].updates[0])
   assert.deepEqual(updates.map((u) => u.$source), ['signalk-bms-ble.house1', 'signalk-bms-ble.house2'])
   assert.deepEqual(updates[0].source, { label: 'signalk-bms-ble', src: 'house1' })
+})
+
+test('WattCycle frame heads are loaded from and stored in the plugin data directory', () => {
+  const fs = require('node:fs')
+  const os = require('node:os')
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bms-ble-'))
+  try {
+    fs.writeFileSync(path.join(dir, 'wattcycle-frame-heads.json'), JSON.stringify({ 'AA:BB:CC:DD:EE:01': 0x1e }))
+    const app = createApp()
+    app.getDataDirPath = () => dir
+    const plugin = pluginFactory(app)
+    FakeBleWorker.lastInstance = undefined
+    plugin.start({ devices: [{ id: 'lfp1', type: 'wattcycle', address: 'AA:BB:CC:DD:EE:01' }] })
+
+    const worker = FakeBleWorker.lastInstance
+    assert.deepEqual(worker.options.wattcycleHeads, { 'AA:BB:CC:DD:EE:01': 0x1e })
+    worker.options.onWattcycleHeadConfirmed('AA:BB:CC:DD:EE:02', 0x7e)
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'wattcycle-frame-heads.json'), 'utf8')), {
+      'AA:BB:CC:DD:EE:01': 0x1e,
+      'AA:BB:CC:DD:EE:02': 0x7e
+    })
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a missing or unreadable frame-head file just means no remembered heads', () => {
+  const app = createApp()
+  app.getDataDirPath = () => path.join(require('node:os').tmpdir(), 'bms-ble-does-not-exist-' + process.pid)
+  const plugin = pluginFactory(app)
+  plugin.start({ devices: [{ id: 'lfp1', type: 'wattcycle', address: 'AA:BB:CC:DD:EE:01' }] })
+  assert.deepEqual(FakeBleWorker.lastInstance.options.wattcycleHeads, {})
 })
