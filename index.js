@@ -26,24 +26,29 @@ const KNOWN_TYPES = {
 // loggers keep working after a switch. Units never change: they are
 // always the SignalK ones listed here.
 const PATHS = {
-  stateOfCharge: { title: 'State of charge (ratio)', default: 'electrical.batteries.{id}.capacity.stateOfCharge' },
-  voltage: { title: 'Pack voltage (V)', default: 'electrical.batteries.{id}.voltage' },
-  current: { title: 'Current (A)', default: 'electrical.batteries.{id}.current' },
-  cellVoltage: { title: 'Cell voltage, per cell (V)', default: 'electrical.batteries.{id}.cellVoltages.{n}.voltage' },
-  cellBalancing: { title: 'Cell balancing, per cell (1 = balancing)', default: 'electrical.batteries.{id}.cellVoltages.{n}.balancing' },
-  capacityActual: { title: 'Full-charge capacity (J)', default: 'electrical.batteries.{id}.capacity.actual' },
-  capacityRemaining: { title: 'Remaining capacity (J)', default: 'electrical.batteries.{id}.capacity.remaining' },
-  capacityNominal: { title: 'Design capacity (J)', default: 'electrical.batteries.{id}.capacity.nominal' },
-  timeRemaining: { title: 'Time remaining (s)', default: 'electrical.batteries.{id}.capacity.timeRemaining' },
-  stateOfHealth: { title: 'State of health (ratio)', default: 'electrical.batteries.{id}.capacity.stateOfHealth' },
-  cycles: { title: 'Charge cycles', default: 'electrical.batteries.{id}.cycles' },
-  temperature: { title: 'Battery temperature (K)', default: 'electrical.batteries.{id}.temperature' },
-  batteryTemperature: { title: 'Battery temperature, per sensor (K)', default: 'electrical.batteries.{id}.batteryTemperatures.{n}.temperature' },
-  mosTemperature: { title: 'MOSFET temperature (K)', default: 'electrical.batteries.{id}.mosTemperature' },
-  pcbTemperature: { title: 'BMS board temperature (K)', default: 'electrical.batteries.{id}.pcbTemperature' },
-  protectionStatus: { title: 'Protection status (object)', default: 'electrical.batteries.{id}.protectionStatus' },
-  protectionAlarm: { title: 'Protection alarm (notification)', default: 'notifications.electrical.batteries.{id}.protectionStatus' }
+  stateOfCharge: { title: 'State of charge (ratio)', default: 'electrical.batteries.{id}.capacity.stateOfCharge', units: 'ratio' },
+  voltage: { title: 'Pack voltage (V)', default: 'electrical.batteries.{id}.voltage', units: 'V' },
+  current: { title: 'Current (A)', default: 'electrical.batteries.{id}.current', units: 'A' },
+  cellVoltage: { title: 'Cell voltage, per cell (V)', default: 'electrical.batteries.{id}.cellVoltages.{n}.voltage', units: 'V', description: 'Cell voltage' },
+  cellBalancing: { title: 'Cell balancing, per cell (1 = balancing)', default: 'electrical.batteries.{id}.cellVoltages.{n}.balancing', description: 'Cell balancing: 1 = balancing, 0 = not' },
+  capacityActual: { title: 'Full-charge capacity (J)', default: 'electrical.batteries.{id}.capacity.actual', units: 'J' },
+  capacityRemaining: { title: 'Remaining capacity (J)', default: 'electrical.batteries.{id}.capacity.remaining', units: 'J' },
+  capacityNominal: { title: 'Design capacity (J)', default: 'electrical.batteries.{id}.capacity.nominal', units: 'J' },
+  timeRemaining: { title: 'Time remaining (s)', default: 'electrical.batteries.{id}.capacity.timeRemaining', units: 's' },
+  stateOfHealth: { title: 'State of health (ratio)', default: 'electrical.batteries.{id}.capacity.stateOfHealth', units: 'ratio' },
+  cycles: { title: 'Charge cycles', default: 'electrical.batteries.{id}.cycles', description: 'Charge cycles counted by the BMS' },
+  temperature: { title: 'Battery temperature (K)', default: 'electrical.batteries.{id}.temperature', units: 'K' },
+  batteryTemperature: { title: 'Battery temperature, per sensor (K)', default: 'electrical.batteries.{id}.batteryTemperatures.{n}.temperature', units: 'K', description: 'Battery temperature sensor' },
+  mosTemperature: { title: 'MOSFET temperature (K)', default: 'electrical.batteries.{id}.mosTemperature', units: 'K', description: 'BMS MOSFET temperature' },
+  pcbTemperature: { title: 'BMS board temperature (K)', default: 'electrical.batteries.{id}.pcbTemperature', units: 'K', description: 'BMS board temperature' },
+  protectionStatus: { title: 'Protection status (object)', default: 'electrical.batteries.{id}.protectionStatus', description: 'Active BMS protections, faults and warnings' },
+  protectionAlarm: { title: 'Protection alarm (notification)', default: 'notifications.electrical.batteries.{id}.protectionStatus' },
+  rssi: { title: 'Bluetooth signal strength (dBm)', default: 'electrical.batteries.{id}.bluetooth.rssi', description: 'Bluetooth signal strength of the BMS in dBm, as last seen by the server' },
+  reachable: { title: 'BMS reachable (1 = data arriving)', default: 'electrical.batteries.{id}.bluetooth.reachable', description: 'BMS reachable over Bluetooth: 1 = data arriving, 0 = not' }
 }
+
+// Path value that turns a single value off.
+const PATH_OFF = '-'
 
 // Returns (key, index?) -> path for one device, applying its overrides.
 // {batteryID} is accepted as an alias of {id}, so paths copied from
@@ -57,7 +62,7 @@ function pathResolver (id, overrides) {
       if (PATHS[o?.value] && path !== '') templates[o.value] = path
     }
   }
-  return (key, index) => templates[key]
+  return (key, index) => templates[key] === PATH_OFF ? null : templates[key]
     .replace(/\{(id|batteryID)\}/g, id)
     .replace(/\{n\}/g, index === undefined ? '' : String(index + 1))
     .replace(/\{i\}/g, index === undefined ? '' : String(index))
@@ -92,6 +97,12 @@ module.exports = function (app) {
   // state sent, so the protection notification is only re-sent on change.
   const pathsById = new Map()
   const lastAlarmKey = new Map()
+  // Per device id: last published reachable flag and RSSI (sent on change),
+  // and the paths whose metadata (units, description) was already offered.
+  const lastReachable = new Map()
+  const lastRssi = new Map()
+  const metaDone = new Set()
+  let metaQueue = Promise.resolve()
   const CURRENT_SMOOTHING_TAU_S = 45
 
   // Below this, treat the discharge current as noise around zero rather
@@ -129,6 +140,7 @@ module.exports = function (app) {
     if (typeof r.cycles === 'number') extras.push(`${r.cycles} cycles`)
     if (typeof r.stateOfHealth === 'number') extras.push(`SOH ${r.stateOfHealth}%`)
     if (r.deviceInfo) extras.push(`firmware ${r.deviceInfo.firmwareVersion}`)
+    if (typeof r.rssi === 'number') extras.push(`signal ${r.rssi} dBm`)
     const extrasText = extras.length > 0 ? `\n      ${extras.join(', ')}` : ''
     const alarm = protectionAlarm(r)
     const alarmText = alarm && alarm.state !== 'normal' ? `\n      ${alarm.state}: ${alarm.message}` : ''
@@ -195,10 +207,18 @@ module.exports = function (app) {
             title: 'Bluetooth address',
             description: 'e.g. 11:22:33:44:55:66'
           },
+          pollInterval: {
+            type: 'number',
+            title: 'Request interval (s)',
+            description: 'How often the plugin asks a Daly or WattCycle BMS for data (1-300 s). JK sends on its own. Only used with the server BLE API (signalk-server >= 2.31).',
+            minimum: 1,
+            maximum: 300,
+            default: 5
+          },
           paths: {
             type: 'array',
             title: 'Custom SignalK paths (optional)',
-            description: 'Replace the default path of single values, e.g. to keep the paths of the plugin used before. Placeholders: {id} (or {batteryID}) = instance ID, {n} = cell/sensor number from 1, {i} = from 0. Units stay the SignalK ones. The status page only knows the default paths.',
+            description: 'Replace the default path of single values, e.g. to keep the paths of the plugin used before, or enter "-" to not publish a value. Placeholders: {id} (or {batteryID}) = instance ID, {n} = cell/sensor number from 1, {i} = from 0. Units stay the SignalK ones. The status page only knows the default paths.',
             items: {
               type: 'object',
               required: ['value', 'path'],
@@ -267,6 +287,9 @@ module.exports = function (app) {
 
     pathsById.clear()
     lastAlarmKey.clear()
+    lastReachable.clear()
+    lastRssi.clear()
+    metaDone.clear()
     for (const d of allDevices) pathsById.set(d.id, pathResolver(d.id, d.paths))
 
     const devices = allDevices.filter((d) => d.enabled !== false)
@@ -343,6 +366,7 @@ module.exports = function (app) {
     if (error) {
       app.debug(`${id}: ${error}`)
       lastReadings.set(id, { error, at })
+      publishReachable(id, false)
       return
     }
 
@@ -403,9 +427,68 @@ module.exports = function (app) {
     return { state: 'normal', method: [], message: 'no active protections, faults or warnings' }
   }
 
+  // Offers units and a description for each path once per start, through
+  // the server's setDefaultMetadata (signalk-server >= 2.x): it only fills
+  // in fields the user has not set, so own zones and units are kept.
+  // Custom paths (e.g. cell{i}.voltage) have no schema metadata at all
+  // and would otherwise show up without units in clients and loggers.
+  function offerMetadata (key, path) {
+    if (!path || path.startsWith('notifications.') || metaDone.has(path)) return
+    metaDone.add(path)
+    if (typeof app.setDefaultMetadata !== 'function') return
+    const def = PATHS[key]
+    const meta = {}
+    if (def.units) meta.units = def.units
+    if (def.description) meta.description = def.description
+    if (Object.keys(meta).length === 0) return
+    // One at a time: every call rewrites the server's baseDeltas.json.
+    metaQueue = metaQueue
+      .then(() => app.setDefaultMetadata(path, meta))
+      .catch((err) => app.debug(`metadata for ${path}: ${err.message}`))
+  }
+
+  function sendValues (id, values) {
+    const out = values.filter((v) => v.path)
+    if (out.length === 0) return
+    app.handleMessage(plugin.id, {
+      updates: [
+        {
+          // One source per device (signalk-bms-ble.<id>) instead of the
+          // server's default "<label>.XX", so several BMS can be told apart
+          // in source priorities, the data browser and loggers.
+          source: { label: plugin.id, src: id },
+          $source: `${plugin.id}.${id}`,
+          values: out
+        }
+      ]
+    })
+  }
+
+  function publishReachable (id, reachable) {
+    if (lastReachable.get(id) === reachable) return
+    lastReachable.set(id, reachable)
+    const p = pathsById.get(id) ?? pathResolver(id)
+    const path = p('reachable')
+    offerMetadata('reachable', path)
+    const values = [{ path, value: reachable ? 1 : 0 }]
+    // Unreachable: the last signal strength is no longer current.
+    if (!reachable && lastRssi.has(id)) {
+      lastRssi.delete(id)
+      values.push({ path: p('rssi'), value: null })
+    }
+    sendValues(id, values)
+  }
+
   function publishToSignalK (id, msg) {
     const isFiniteNumber = (v) => typeof v === 'number' && Number.isFinite(v)
-    const p = pathsById.get(id) ?? pathResolver(id)
+    const resolve = pathsById.get(id) ?? pathResolver(id)
+    // Remembers which value each path carries, for its metadata.
+    const keyOfPath = new Map()
+    const p = (key, index) => {
+      const path = resolve(key, index)
+      if (path) keyOfPath.set(path, key)
+      return path
+    }
     const values = [
       // SignalK spec puts state of charge under capacity, not as a
       // top-level battery field - signalk-to-nmea2000 (and other
@@ -515,18 +598,17 @@ module.exports = function (app) {
       }
     }
 
-    app.handleMessage(plugin.id, {
-      updates: [
-        {
-          // One source per device (signalk-bms-ble.<id>) instead of the
-          // server's default "<label>.XX", so several BMS can be told apart
-          // in source priorities, the data browser and loggers.
-          source: { label: plugin.id, src: id },
-          $source: `${plugin.id}.${id}`,
-          values
-        }
-      ]
-    })
+    if (isFiniteNumber(msg.rssi) && lastRssi.get(id) !== msg.rssi) {
+      lastRssi.set(id, msg.rssi)
+      values.push({ path: p('rssi'), value: msg.rssi })
+    }
+
+    for (const v of values) {
+      const key = keyOfPath.get(v.path)
+      if (key) offerMetadata(key, v.path)
+    }
+    sendValues(id, values)
+    publishReachable(id, true)
   }
 
   plugin.stop = function () {
@@ -538,6 +620,9 @@ module.exports = function (app) {
     smoothedCurrent.clear()
     pathsById.clear()
     lastAlarmKey.clear()
+    lastReachable.clear()
+    lastRssi.clear()
+    metaDone.clear()
     statusText = ''
     app.setPluginStatus('Stopped')
   }

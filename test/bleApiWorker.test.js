@@ -626,3 +626,67 @@ test('WattCycle: invalid remembered heads are ignored', async () => {
   assert.equal(headOf(0), 0x7e)
   await worker.stop()
 })
+
+test('pollInterval sets the request interval of polled devices and stretches the data timeout', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'] })
+  const { app, subscribeGATT } = createApp()
+  const readings = []
+  const worker = new BleApiWorker({
+    app,
+    devices: [
+      { id: 'w', type: 'wattcycle', address: '11:22:33:44:55:70', pollInterval: 30 },
+      { id: 'd', type: 'daly', address: '11:22:33:44:55:71', pollInterval: 0.2 }
+    ],
+    onReading: (r) => readings.push(r)
+  })
+  worker.start()
+  await flush()
+  const byMac = Object.fromEntries(subscribeGATT.mock.calls.map((c) => [c.arguments[0].mac, c.arguments[0]]))
+  assert.equal(byMac['11:22:33:44:55:70'].periodicWrite[0].intervalMs, 30000)
+  // clamped to the 1 s minimum
+  assert.equal(byMac['11:22:33:44:55:71'].periodicWrite[0].intervalMs, 1000)
+
+  // 30 s interval: 3 x 30 s + 5 s = 95 s before the watchdog gives up
+  for (let i = 0; i < 18; i++) t.mock.timers.tick(5000)
+  await flush()
+  assert.equal(readings.some((r) => r.id === 'w' && /no data/.test(r.error ?? '')), false)
+  for (let i = 0; i < 2; i++) t.mock.timers.tick(5000)
+  await flush()
+  assert.ok(readings.some((r) => r.id === 'w' && r.error === 'no data for 95000ms, reconnecting'))
+  await worker.stop()
+})
+
+test('without pollInterval the protocol default and the 20 s timeout apply', async () => {
+  const { app, subscribeGATT } = createApp()
+  const worker = new BleApiWorker({ app, devices: [{ id: 'w', type: 'wattcycle', address: '11:22:33:44:55:72' }], onReading: () => {} })
+  worker.start()
+  await flush()
+  assert.equal(subscribeGATT.mock.calls[0].arguments[0].periodicWrite[0].intervalMs, wattcycle.REQUEST_INTERVAL_MS)
+  await worker.stop()
+})
+
+test('readings carry the RSSI from the server device table, 0 placeholders ignored', async () => {
+  const setup = createApp()
+  let rssi = -77
+  setup.app.bleApi.getDevice = mock.fn(async () => ({ mac: '11:22:33:44:55:73', rssi }))
+  const readings = []
+  const worker = new BleApiWorker({ app: setup.app, devices: [{ id: 'w', type: 'wattcycle', address: '11:22:33:44:55:73' }], onReading: (r) => readings.push(r) })
+  worker.start()
+  await flush()
+  const notify = (data) => setup.notificationCallbacks.get('11:22:33:44:55:73')(wattcycle.NOTIFY_CHAR, data)
+  notify(WATTCYCLE_ANALOG)
+  await flush()
+  notify(WATTCYCLE_ANALOG)
+  await flush()
+  rssi = 0
+  notify(WATTCYCLE_ANALOG)
+  await flush()
+  notify(WATTCYCLE_ANALOG)
+  const analog = readings.filter((r) => r.packVoltage !== undefined)
+  assert.equal(analog[0].rssi, undefined)
+  assert.equal(analog[1].rssi, -77)
+  assert.equal(analog[2].rssi, -77)
+  assert.equal(analog[3].rssi, undefined)
+  assert.equal(setup.app.bleApi.getDevice.mock.calls[0].arguments[0], '11:22:33:44:55:73')
+  await worker.stop()
+})

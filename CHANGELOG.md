@@ -25,6 +25,14 @@
 - New per-device setting `paths` to replace the SignalK path of any
   published value (all BMS types), e.g. to keep the paths used by
   bt-sensors-plugin-sk; see README "Custom paths".
+- Per-device request interval `pollInterval` (Daly, WattCycle; 1-300 s,
+  default 5), with the data timeout scaled to it.
+- Units and descriptions for every published path, custom paths
+  included, through the server's `setDefaultMetadata` (keeps what the
+  user set).
+- New values `bluetooth.rssi` (from the server's device table) and
+  `bluetooth.reachable` (1/0), both overridable like the other paths.
+- A custom path of `-` turns a single value off.
 - Publish each device under its own `$source` (`signalk-bms-ble.<id>`)
   instead of `signalk-bms-ble.XX`, so several BMS can be told apart in
   source priorities and loggers.

@@ -139,7 +139,8 @@ Each entry in the device list needs:
 | `type` | `jk`, `daly`, or `wattcycle` (connection not yet verified on a device, see "Supported hardware" above) |
 | `address` | Bluetooth MAC address of the BMS, e.g. `11:22:33:44:55:66` |
 | `enabled` | Uncheck to stop polling a device without deleting its config |
-| `paths` | Optional: replace the SignalK path of single values, see below |
+| `pollInterval` | Request interval in s for Daly and WattCycle (1-300, default 5). JK sends on its own. The data timeout grows with it (3 × interval + 5 s, at least 20 s). Server BLE API only; the Python fallback keeps 5 s |
+| `paths` | Optional: replace the SignalK path of single values, or turn them off, see below |
 
 ### Custom paths
 
@@ -151,8 +152,13 @@ the value and a path template:
 - `{id}` (or `{batteryID}`) is the device's instance id,
 - `{n}` the cell or sensor number counted from 1, `{i}` counted from 0.
 
+A path of `-` turns that value off: it is not published at all.
+
 Units never change - they stay the SignalK ones from the table below. The
-status page only reads the default paths.
+plugin offers units and a description for every path it publishes,
+custom ones included, through the server's `setDefaultMetadata`: it only
+fills in what is not set yet, so units, zones or display settings you
+set yourself are kept. The status page only reads the default paths.
 
 Coming from bt-sensors-plugin-sk (WattCycle), with the same instance id
 most paths already match (`voltage`, `current`, `capacity.*`,
@@ -164,6 +170,11 @@ most paths already match (`voltage`, `current`, `capacity.*`,
 | Cell voltage | `electrical.batteries.<id>.cell0.voltage` | `electrical.batteries.{id}.cell{i}.voltage` |
 | Cell balancing | `electrical.batteries.<id>.cell0.balance` | `electrical.batteries.{id}.cell{i}.balance` |
 | Battery temperature per sensor | `electrical.batteries.<id>.Temperature1` | `electrical.batteries.{id}.Temperature{n}` |
+| Bluetooth signal strength | `sensors.<name>.RSSI` | `sensors.<name>.RSSI` (name as bt-sensors showed it) |
+| Reachable | `sensors.<name>.reachable` (true/false) | `sensors.<name>.reachable`, but as 1/0 |
+
+bt-sensors polls every 40 s by default, this plugin every 5 s
+(`pollInterval`).
 
 bt-sensors publishes `capacity.actual`, `capacity.remaining` and
 `capacity.nominal` in A·s (Ah × 3600); this plugin uses joules (Ah × V ×
@@ -211,6 +222,8 @@ Per configured device, under `electrical.batteries.<id>.*`, with
 | `pcbTemperature` | BMS board temperature in K (plugin-specific path) | WattCycle |
 | `cellVoltages.<n>.balancing` | 1 while the BMS balances this cell, else 0 | WattCycle |
 | `protectionStatus` | Object `{ protections, faults, warnings }` with the active flags by name | WattCycle |
+| `bluetooth.rssi` | Signal strength in dBm as the server's device table last saw it; sent on change, null once the device is unreachable | server BLE API |
+| `bluetooth.reachable` | 1 while readings arrive, 0 after a disconnect, data timeout or connection failure; sent on change | always |
 
 WattCycle also raises `notifications.electrical.batteries.<id>.protectionStatus`:
 state `alarm` (visual and sound) while the BMS reports a hardware fault

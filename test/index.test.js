@@ -209,14 +209,18 @@ test('an incomplete reading (missing soc/voltage/current) is not published to Si
   assert.equal(app.handleMessage.mock.calls.length, 0)
 })
 
-test('an error reading is not published to SignalK', () => {
+test('an error reading publishes only reachable = 0, once', () => {
   const app = createApp()
   const plugin = pluginFactory(app)
   plugin.start({ devices: [{ id: 'house1', type: 'jk', address: '11:11:11:11:11:11' }] })
 
   FakeBleWorker.lastInstance.onReading({ id: 'house1', error: 'implausible reading' })
+  FakeBleWorker.lastInstance.onReading({ id: 'house1', error: 'implausible reading' })
 
-  assert.equal(app.handleMessage.mock.calls.length, 0)
+  assert.equal(app.handleMessage.mock.calls.length, 1)
+  assert.deepEqual(app.handleMessage.mock.calls[0].arguments[1].updates[0].values, [
+    { path: 'electrical.batteries.house1.bluetooth.reachable', value: 0 }
+  ])
 })
 
 test('capacity.actual/remaining convert BMS-reported Ah to joules (Ah * V * 3600)', () => {
@@ -589,7 +593,7 @@ test('each device publishes under its own $source (signalk-bms-ble.<id>)', () =>
   FakeBleWorker.lastInstance.onReading({ id: 'house2', soc: 60, packVoltage: 13.2, current: 0 })
 
   const updates = app.handleMessage.mock.calls.map((c) => c.arguments[1].updates[0])
-  assert.deepEqual(updates.map((u) => u.$source), ['signalk-bms-ble.house1', 'signalk-bms-ble.house2'])
+  assert.deepEqual([...new Set(updates.map((u) => u.$source))], ['signalk-bms-ble.house1', 'signalk-bms-ble.house2'])
   assert.deepEqual(updates[0].source, { label: 'signalk-bms-ble', src: 'house1' })
 })
 
@@ -623,4 +627,95 @@ test('a missing or unreadable frame-head file just means no remembered heads', (
   const plugin = pluginFactory(app)
   plugin.start({ devices: [{ id: 'lfp1', type: 'wattcycle', address: 'AA:BB:CC:DD:EE:01' }] })
   assert.deepEqual(FakeBleWorker.lastInstance.options.wattcycleHeads, {})
+})
+
+test('units and descriptions are offered once per path through setDefaultMetadata', async () => {
+  const app = createApp()
+  app.setDefaultMetadata = mock.fn(async () => true)
+  const plugin = pluginFactory(app)
+  plugin.start({ devices: [{ id: 'lfp', type: 'wattcycle', address: 'AA:BB:CC:DD:EE:01', paths: [{ value: 'cellVoltage', path: 'electrical.batteries.{id}.cell{i}.voltage' }] }] })
+
+  const reading = { id: 'lfp', soc: 80, packVoltage: 13.3, current: -2, cellVoltages: [3.3, 3.31], pcbTemperatureC: 30, cycles: 4, protections: [], faults: [], warnings: [] }
+  FakeBleWorker.lastInstance.onReading(reading)
+  FakeBleWorker.lastInstance.onReading(reading)
+  for (let i = 0; i < 40; i++) await new Promise((resolve) => setImmediate(resolve))
+
+  const calls = app.setDefaultMetadata.mock.calls.map((c) => c.arguments)
+  const byPath = Object.fromEntries(calls)
+  assert.equal(calls.length, Object.keys(byPath).length, 'each path only once')
+  assert.deepEqual(byPath['electrical.batteries.lfp.cell0.voltage'], { units: 'V', description: 'Cell voltage' })
+  assert.deepEqual(byPath['electrical.batteries.lfp.voltage'], { units: 'V' })
+  assert.deepEqual(byPath['electrical.batteries.lfp.pcbTemperature'], { units: 'K', description: 'BMS board temperature' })
+  assert.deepEqual(byPath['electrical.batteries.lfp.cycles'], { description: 'Charge cycles counted by the BMS' })
+  assert.equal(Object.keys(byPath).some((p) => p.startsWith('notifications.')), false)
+})
+
+test('metadata is skipped on servers without setDefaultMetadata', () => {
+  const app = createApp()
+  const plugin = pluginFactory(app)
+  plugin.start({ devices: [{ id: 'house1', type: 'jk', address: '11:11:11:11:11:11' }] })
+  assert.doesNotThrow(() => FakeBleWorker.lastInstance.onReading({ id: 'house1', soc: 50, packVoltage: 13.3, current: 0 }))
+})
+
+test('reachable is 1 while data arrives and 0 after an error; RSSI is sent on change and cleared when unreachable', () => {
+  const app = createApp()
+  const plugin = pluginFactory(app)
+  plugin.start({ devices: [{ id: 'lfp', type: 'wattcycle', address: 'AA:BB:CC:DD:EE:01' }] })
+  const w = FakeBleWorker.lastInstance
+  const sent = () => app.handleMessage.mock.calls.flatMap((c) => c.arguments[1].updates[0].values)
+    .filter((v) => v.path.includes('.bluetooth.'))
+
+  w.onReading({ id: 'lfp', soc: 50, packVoltage: 13.3, current: 0, rssi: -80 })
+  w.onReading({ id: 'lfp', soc: 50, packVoltage: 13.3, current: 0, rssi: -80 })
+  w.onReading({ id: 'lfp', soc: 50, packVoltage: 13.3, current: 0, rssi: -84 })
+  w.onReading({ id: 'lfp', error: 'disconnected' })
+
+  assert.deepEqual(sent(), [
+    { path: 'electrical.batteries.lfp.bluetooth.rssi', value: -80 },
+    { path: 'electrical.batteries.lfp.bluetooth.reachable', value: 1 },
+    { path: 'electrical.batteries.lfp.bluetooth.rssi', value: -84 },
+    { path: 'electrical.batteries.lfp.bluetooth.reachable', value: 0 },
+    { path: 'electrical.batteries.lfp.bluetooth.rssi', value: null }
+  ])
+})
+
+test('a path set to "-" is not published', () => {
+  const app = createApp()
+  app.setDefaultMetadata = mock.fn(async () => true)
+  const plugin = pluginFactory(app)
+  plugin.start({ devices: [{ id: 'lfp', type: 'wattcycle', address: 'AA:BB:CC:DD:EE:01', paths: [{ value: 'cellBalancing', path: '-' }, { value: 'reachable', path: ' - ' }] }] })
+
+  FakeBleWorker.lastInstance.onReading({ id: 'lfp', soc: 50, packVoltage: 13.3, current: 0, cellVoltages: [3.3], balancing: [true] })
+  FakeBleWorker.lastInstance.onReading({ id: 'lfp', error: 'disconnected' })
+
+  const paths = app.handleMessage.mock.calls.flatMap((c) => c.arguments[1].updates[0].values).map((v) => v.path)
+  assert.equal(paths.some((p) => p.includes('balancing') || p.includes('reachable') || p === null || p === undefined), false)
+  assert.ok(paths.includes('electrical.batteries.lfp.cellVoltages.1.voltage'))
+})
+
+test('the schema offers a request interval per device', () => {
+  const plugin = pluginFactory(createApp())
+  const item = plugin.schema().properties.devices.items.properties
+  assert.equal(item.pollInterval.default, 5)
+  assert.equal(item.pollInterval.minimum, 1)
+  assert.ok(plugin.schema().properties.devices.items.properties.paths.items.properties.value.enum.includes('rssi'))
+})
+
+test('metadata calls run one after another', async () => {
+  const app = createApp()
+  let running = 0
+  let maxRunning = 0
+  app.setDefaultMetadata = mock.fn(async () => {
+    running++
+    maxRunning = Math.max(maxRunning, running)
+    await new Promise((resolve) => setImmediate(resolve))
+    running--
+    return true
+  })
+  const plugin = pluginFactory(app)
+  plugin.start({ devices: [{ id: 'house1', type: 'jk', address: '11:11:11:11:11:11' }] })
+  FakeBleWorker.lastInstance.onReading({ id: 'house1', soc: 50, packVoltage: 13.3, current: 0, cellVoltages: [3.3, 3.3] })
+  for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve))
+  assert.ok(app.setDefaultMetadata.mock.calls.length >= 5)
+  assert.equal(maxRunning, 1)
 })
