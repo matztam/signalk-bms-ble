@@ -210,8 +210,10 @@ Per configured device, under `electrical.batteries.<id>.*`:
 | `protectionStatus` | Object `{ protections, faults, warnings }` with the active flags by name | WattCycle |
 
 WattCycle also raises `notifications.electrical.batteries.<id>.protectionStatus`:
-state `alarm` (visual and sound) while a protection has tripped or a
-fault is reported, `warn` (visual) for the BMS's own pre-limit warnings,
+state `alarm` (visual and sound) while the BMS reports a hardware fault
+(cell, MOSFET, temperature sensor), `warn` (visual) while a protection has
+tripped - routine for some, e.g. "total overcharge" is the charge cut-off
+of a full battery - `alert` (visual) for the BMS's own pre-limit warnings,
 `normal` otherwise. It is only sent when the state or the active flags
 change.
 

@@ -345,9 +345,11 @@ module.exports = function (app) {
   }
 
   // Protection/fault/warning state of a reading as a SignalK notification
-  // value, or null if the protocol reports none (JK, Daly). A tripped
-  // protection or a hardware fault means the BMS has cut off or is about
-  // to - alarm; warnings are the BMS's own pre-limit thresholds - warn.
+  // value, or null if the protocol reports none (JK, Daly). Only a
+  // hardware fault (cell, MOSFET, sensor) is an alarm with sound. A
+  // tripped protection is often routine - the charge cut-off of a full
+  // battery reports "total overcharge" on every full charge - so it is a
+  // visual warn; the BMS's own pre-limit warnings are a visual alert.
   function protectionAlarm (msg) {
     if (msg.warningInfoUnavailable) {
       // Unknown is not "normal": a tripped protection may still be active.
@@ -361,10 +363,9 @@ module.exports = function (app) {
     if (protections.length > 0) parts.push(`protection: ${protections.join(', ')}`)
     if (faults.length > 0) parts.push(`fault: ${faults.join(', ')}`)
     if (warnings.length > 0) parts.push(`warning: ${warnings.join(', ')}`)
-    if (protections.length > 0 || faults.length > 0) {
-      return { state: 'alarm', method: ['visual', 'sound'], message: parts.join('; ') }
-    }
-    if (warnings.length > 0) return { state: 'warn', method: ['visual'], message: parts.join('; ') }
+    if (faults.length > 0) return { state: 'alarm', method: ['visual', 'sound'], message: parts.join('; ') }
+    if (protections.length > 0) return { state: 'warn', method: ['visual'], message: parts.join('; ') }
+    if (warnings.length > 0) return { state: 'alert', method: ['visual'], message: parts.join('; ') }
     return { state: 'normal', method: [], message: 'no active protections, faults or warnings' }
   }
 

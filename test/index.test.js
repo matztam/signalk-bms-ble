@@ -501,7 +501,7 @@ test('JK/Daly readings without the new fields publish none of the new paths', ()
   assert.ok(!paths.some((p) => p.startsWith('notifications.')))
 })
 
-test('protections or faults raise an alarm notification, warnings a warn, none a normal one - only on change', () => {
+test('faults raise an alarm with sound, protections a warn, warnings an alert, none normal - only on change', () => {
   const app = createApp()
   const plugin = pluginFactory(app)
   plugin.start({ devices: [{ id: 'lfp1', type: 'wattcycle', address: '11:11:11:11:11:11' }] })
@@ -511,14 +511,17 @@ test('protections or faults raise an alarm notification, warnings a warn, none a
   send({})
   send({})
   send({ warnings: ['discharge overcurrent'] })
+  send({ protections: ['total overcharge'] })
   send({ protections: ['cell overcharge'], faults: ['charge MOSFET'] })
   send({ protections: ['cell overcharge'], faults: ['charge MOSFET'] })
   send({})
 
   const sent = notifications(app, path)
-  assert.deepEqual(sent.map((n) => n.state), ['normal', 'warn', 'alarm', 'normal'])
-  assert.deepEqual(sent[2].method, ['visual', 'sound'])
-  assert.match(sent[2].message, /protection: cell overcharge; fault: charge MOSFET/)
+  assert.deepEqual(sent.map((n) => n.state), ['normal', 'alert', 'warn', 'alarm', 'normal'])
+  assert.deepEqual(sent[1].method, ['visual'])
+  assert.deepEqual(sent[2].method, ['visual'])
+  assert.deepEqual(sent[3].method, ['visual', 'sound'])
+  assert.match(sent[3].message, /protection: cell overcharge; fault: charge MOSFET/)
   assert.deepEqual(deltaValues(app)['electrical.batteries.lfp1.protectionStatus'], { protections: [], faults: [], warnings: [] })
 })
 
@@ -571,6 +574,6 @@ test('expired warning info invalidates protection status and balancing and raise
   assert.equal(values['electrical.batteries.lfp1.protectionStatus'], null)
   assert.equal(values['electrical.batteries.lfp1.cellVoltages.1.balancing'], null)
   const sent = notifications(app, 'notifications.electrical.batteries.lfp1.protectionStatus')
-  assert.deepEqual(sent.map((n) => n.state), ['alarm', 'warn'])
+  assert.deepEqual(sent.map((n) => n.state), ['warn', 'warn'])
   assert.match(sent[1].message, /unavailable/)
 })

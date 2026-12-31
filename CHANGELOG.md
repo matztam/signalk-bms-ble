@@ -14,7 +14,8 @@
   product info (DP 0x92) once per connection. New: cycles, state of
   health, design capacity, board temperature, per-cell balancing,
   protection/fault/warning flags (`protectionStatus`) and a
-  `notifications.electrical.batteries.<id>.protectionStatus` alarm.
+  `notifications.electrical.batteries.<id>.protectionStatus` notification
+  (faults: alarm with sound; tripped protections: warn; warnings: alert).
   `capacity.remaining` now uses the BMS's own remaining Ah, and
   `temperature` the hottest cell sensor instead of the board sensor.
 - WattCycle: switch between the two frame heads (0x7E/0x1E) when a
